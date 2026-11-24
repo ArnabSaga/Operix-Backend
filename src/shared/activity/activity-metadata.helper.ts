@@ -32,7 +32,7 @@ const activityMetadataAllowlist: Record<string, ReadonlySet<string>> = {
   TASK_RECURRENCE_UPDATED: new Set([]),
   TASK_RECURRENCE_PAUSED: new Set([]),
   TASK_RECURRENCE_RESUMED: new Set([]),
-  TASK_RECURRENCE_BLOCKED: new Set(['reason']),
+  TASK_RECURRENCE_BLOCKED: new Set(['reason', 'detail']),
   TASK_OCCURRENCE_GENERATED: new Set(['occurrenceKey']),
   TASK_REMINDER_SENT: new Set([]),
   TASK_COMPLETED_DIRECT: new Set([]),
@@ -83,11 +83,12 @@ const activityMetadataAllowlist: Record<string, ReadonlySet<string>> = {
     'updatedRows',
     'alreadyPresentRows',
   ]),
-  HISTORICAL_TASK_IMPORT_EXECUTED: new Set([
+  HISTORICAL_TASKS_IMPORTED: new Set([
     'mappingProfile',
     'sourceRows',
     'importedRows',
     'alreadyPresentRows',
+    'crossTeamRows',
   ]),
   REGISTRATION_REQUESTED: new Set([]),
   REGISTRATION_APPROVED: new Set([]),

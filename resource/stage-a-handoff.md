@@ -1,0 +1,168 @@
+# Stage A Handoff — Architecture, Authorization and Verification
+
+Status: Stage A complete (eight batches implemented, verified and accepted).
+Scope: description of the shipped behavior only. No secrets, hostnames or
+credentials appear in this document.
+
+Product principle: `Work -> Activity -> Data -> Analytics -> Decision`.
+
+Request pipeline: `Route / Module -> Controller -> Service -> Prisma -> PostgreSQL`.
+Controllers stay thin; services own authorization scope, state transitions,
+transactions and persistence. Backend authorization is mandatory on every route.
+
+## 1. Completed Stage A batches
+
+| Batch | Theme                                 | Core outcome                                                                                                                                                                                                               |
+| ----- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A1    | Recurrence read privacy               | A Team-bound recurrence series is readable only through the viewer's current Team relationship; a GLOBAL series only by its current default responsible. `createdById` and a historical default responsible grant nothing. |
+| A2.1  | Runtime Team responsibility           | Attachment, recurrence, bulk and edit paths resolve administrative authority from the current `Team.adminId`; one shared policy (`task-mutation-authority.policy.ts`) replaces per-service copies.                         |
+| A2.2  | Historical import safety              | Preview, execute and error-report are `SUPER_ADMIN` only, verify before commit, require explicit cross-Team acknowledgement, and record allowlisted Activity metadata.                                                     |
+| A3    | Team Admin mutation authority         | A Team-bound Task belongs to the Admin who currently administers that Team; a Teamless Task keeps the creator rule; `MEMBER` gets no administrative authority.                                                             |
+| A3-R1 | Reviewer transfer security            | Review authority follows current `Team.adminId`; `Task.reviewerUserId` is attribution only, so a former Team Admin loses review access immediately.                                                                        |
+| A4    | Frontend authority parity             | Frontend management controls and the assignee picker mirror the backend rule; the Member list accepts an optional Team filter.                                                                                             |
+| A-F1  | AI assignment candidate eligibility   | AI recommendations for a Team-bound Task are restricted to current Members of that Task's Team, before ranking and the candidate cap.                                                                                      |
+| A-S1  | Member update authorization hardening | Member profile updates authorize against the live Team relationship inside a serializable transaction, not against the request-start Team snapshot.                                                                        |
+
+## 2. Authorization model
+
+Roles are only `SUPER_ADMIN`, `ADMIN` (business label Admin) and `MEMBER`
+(business label Member / Staff).
+
+- `SUPER_ADMIN` has organization-wide visibility and administration.
+- `ADMIN` administers exactly the Teams whose `Team.adminId` equals their user id.
+  That relation is the single source of Team authority; a historical creator or a
+  historical reviewer never grants it.
+- `MEMBER` sees and acts only on their own assigned work and their own Team context.
+
+Invariant: read scope and write authority are separate decisions. Reads may use the
+Team scope resolved for the request; every mutation re-resolves authority from live
+data inside its own transaction.
+
+## 3. Task types and Teamless compatibility
+
+- Team-bound Task (`teamId != null`): mutation, review, attachment and AI
+  recommendation authority all follow the current Team Admin.
+- Teamless Task (`teamId == null`, scope GLOBAL or INDIVIDUAL): the creator rule and
+  the named `reviewerUserId` are preserved exactly as before Stage A3; no new global
+  permission was introduced.
+- `SUPER_ADMIN` is not widened for Team review: because `Team.adminId` always
+  references an `ADMIN`, a Super Admin holds Team review authority only through the
+  Teamless named-reviewer path.
+
+## 4. Assignment and AI recommendation eligibility
+
+Manual assignment of a Team-bound Task requires an `ACTIVE` user with role `MEMBER`
+whose current `TeamMember.teamId` equals the Task's Team; otherwise the API returns
+`409 RESPONSIBLE_USER_NOT_ELIGIBLE`.
+
+AI assignment recommendations apply the same fundamental eligibility: candidates are
+`ACTIVE` Members inside the viewer's Member scope, further restricted to
+`teamMembership.teamId = task.teamId` for a Team-bound Task, minus the currently
+assigned responsible user. The predicate runs before scoring, sorting and the
+20-candidate cap. A Teamless Task keeps the viewer-scope pool.
+
+AI recommendations are advisory. Selecting one performs no assignment; the ordinary
+Assign action remains the only mutation and it revalidates eligibility. The AI
+boundary (provider, model, system instruction, prompt/context structure, JSON
+schema, validator, temperature, token budget, retry/timeout, scoring) is frozen: any
+change requires a new explicit authorization.
+
+## 5. Reviewer-transfer security model
+
+- Review authority for a Team-bound Task is `Team.adminId == viewer.userId` with
+  role `ADMIN`, evaluated inside the review transaction.
+- A former Team Admin receives the scoped not-found response, not a disclosure that
+  the Submission exists.
+- `Task.reviewer` / `reviewerUserId` remain historical attribution for display; they
+  never grant access. Reviewer identity is not rewritten by a transfer.
+
+## 6. Serializable Member-update authorization (A-S1)
+
+`MemberService.updateMember` performs, inside one `runSerializableTransaction`:
+
+1. resolve the Member with `publicId` **and** the live predicate
+   `{ role: MEMBER, teamMembership: { team: { adminId: viewer.userId } } }`
+   (`{ role: MEMBER }` for `SUPER_ADMIN`);
+2. return `404 MEMBER_NOT_FOUND` when the live predicate fails;
+3. update the profile and write the `MEMBER_UPDATED` Activity row in the same unit.
+
+Guarantee: an update that overlaps a revocation may still commit, but only in a
+serial order **before** the revocation; serializable isolation cannot produce the
+reverse. `P2034` conflicts retry up to three times and then surface as
+`409 CONCURRENT_MODIFICATION`.
+
+Unchanged contracts: `403 FORBIDDEN` when an Admin sends `employeeId`,
+`409 EMPLOYEE_ID_ALREADY_EXISTS` for the unique employee id, and the no-op path
+(no write, no Activity, `updatedAt` untouched).
+
+## 7. Historical Import safety contract
+
+- Routes: `POST /api/v1/imports/members/{preview,error-report}`,
+  `POST /api/v1/imports/members`, and the `historical-tasks` equivalents;
+  all `SUPER_ADMIN` only.
+- Import is verification-first: rows are re-read and compared before they are
+  committed, and any mismatch aborts the whole transaction with
+  `IMPORT_VERIFICATION_FAILED` rather than leaving partial data.
+- Cross-Team historical rows require explicit acknowledgement
+  (`acknowledgeCrossTeamHistory`).
+- Activity metadata is allowlisted per action; the Member import payload contains a
+  profile id and row counts only.
+- Historical Import has **no user interface**: it is an API-only operator workflow.
+
+## 8. Error contracts
+
+| Situation                                                           | Response                                                                                            |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Task/Submission/Member outside the viewer's read scope              | `404` with the domain not-found code (`TASK_NOT_FOUND`, `SUBMISSION_NOT_FOUND`, `MEMBER_NOT_FOUND`) |
+| Resource is readable but the viewer lacks mutation/review authority | `403 FORBIDDEN`                                                                                     |
+| Ineligible responsible user for the Task                            | `409 RESPONSIBLE_USER_NOT_ELIGIBLE`                                                                 |
+| Task responsibility locked by status                                | `409 INVALID_TASK_TRANSITION`                                                                       |
+| Empty AI candidate pool                                             | `409 TASK_ASSIGNMENT_RECOMMENDATIONS_UNAVAILABLE` (no provider call)                                |
+| Serialization retries exhausted                                     | `409 CONCURRENT_MODIFICATION`                                                                       |
+| Duplicate employee id                                               | `409 EMPLOYEE_ID_ALREADY_EXISTS`                                                                    |
+
+Ordering is part of the contract: invisible resources are masked as missing before
+any authority check, so a foreign Team's resource is indistinguishable from an
+absent one.
+
+## 9. Verification baseline
+
+| Gate                | Baseline                                                                 |
+| ------------------- | ------------------------------------------------------------------------ |
+| Backend unit        | 93 suites / 852 tests                                                    |
+| Backend integration | 25 suites / 135 tests                                                    |
+| Frontend            | 119 files / 686 tests                                                    |
+| Prisma              | 22 migrations, applied from empty; no schema drift                       |
+| Static              | `typecheck`, `lint`, `format:check`, `prisma validate`, `build` all pass |
+
+Integration runs must use a dedicated disposable PostgreSQL instance with all 22
+migrations applied; never a shared, staging or production database.
+
+## 10. Release and deployment dependencies
+
+- `pnpm install --frozen-lockfile` (lockfile is authoritative; no dependency drift).
+- `pnpm build` runs `prisma generate` first, so a clean checkout builds without a
+  pre-generated client; generation needs no database.
+- `pnpm prisma:deploy` (`prisma migrate deploy`) is the production migration command.
+- `pnpm start:prod` runs `node dist/src/main.js`.
+- The Prisma CLI is a devDependency: build/release stages must install dev
+  dependencies. See `README.md` -> "Production Deployment".
+- The frontend requires `NEXT_PUBLIC_API_BASE_URL` at build time.
+
+## 11. Stage B frozen contracts
+
+Stage B must not silently change any of the following:
+
+1. `Team.adminId` is the only source of Team administrative authority.
+2. Teamless Tasks keep the creator rule and the named-reviewer rule.
+3. `SUPER_ADMIN` is not widened for Team review or Team mutation beyond its
+   organization-wide role.
+4. The `404` (out of scope) versus `403` (readable, unauthorized) split.
+5. Privacy-safe not-found responses are not replaced with disclosing errors.
+6. Mutations authorize from live data inside a serializable transaction.
+7. AI candidate eligibility equals manual-assignment eligibility, and the AI
+   boundary stays frozen absent a new authorization.
+8. Activity metadata remains allowlisted per action.
+
+Related documents: `AGENTS.md` (agent/developer entry point), `README.md`
+(setup and deployment), `resource/stage-a-risk-signoff.md` (open residual risks).

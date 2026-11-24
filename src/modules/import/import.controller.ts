@@ -6,6 +6,7 @@ import {
   UploadedFile,
   UseGuards,
   UseInterceptors,
+  Body,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
@@ -23,6 +24,7 @@ import {
   SPREADSHEET_MIME_TYPE,
 } from '../../shared/spreadsheet/spreadsheet.constant.js';
 import { buildContentDisposition } from '../file/file.mapper.js';
+import { ImportHistoricalTasksDto } from './dto/import-historical-tasks.dto.js';
 import { IMPORT_TYPE } from './import.constant.js';
 import { ImportService } from './import.service.js';
 
@@ -103,8 +105,11 @@ export class ImportController {
   importHistoricalTasks(
     @CurrentViewer() viewer: OperixViewer,
     @UploadedFile() file: Express.Multer.File | undefined,
+    @Body() dto: ImportHistoricalTasksDto,
   ) {
-    return this.importService.importHistoricalTasks(viewer, file);
+    return this.importService.importHistoricalTasks(viewer, file, {
+      acknowledgeCrossTeamHistory: dto.acknowledgeCrossTeamHistory,
+    });
   }
 
   @Post('historical-tasks/error-report')

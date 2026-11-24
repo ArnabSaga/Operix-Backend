@@ -9,6 +9,7 @@ import type { PrismaService } from '../../database/prisma.service.js';
 import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
 import { APP_ERROR_CODE } from '../../shared/errors/app-error-code.constant.js';
 import { AppException } from '../../shared/errors/app.exception.js';
+import { isCurrentTeamAdmin } from '../task/policies/task-mutation-authority.policy.js';
 import { REVIEW_ERROR_CODE } from './review.constant.js';
 import { SUBMISSION_ERROR_CODE } from './submission.constant.js';
 
@@ -39,6 +40,7 @@ export const reviewableSubmissionSelect = {
       status: true,
       dueAt: true,
       completionMode: true,
+      teamId: true,
       reviewerUserId: true,
       team: { select: { adminId: true, publicId: true, name: true } },
     },
@@ -62,9 +64,10 @@ export type SubmissionReviewClient = Pick<
 /**
  * Role gate for review: `ADMIN` or `SUPER_ADMIN`. `MEMBER` is denied.
  *
- * The authoritative check is the explicit `Task.reviewerUserId` match inside
- * `resolveReviewableSubmission`, so a Super Admin can only review work for which
- * they are the named reviewer. Neither role bypasses that match.
+ * The authoritative check is {@link hasReviewAuthority} inside
+ * `resolveReviewableSubmission`: a Team bound Task belongs to the Admin who
+ * currently administers that Team, and a Teamless Task to its named reviewer.
+ * Neither role bypasses that check.
  */
 export function assertReviewAuthority(viewer: OperixViewer): void {
   if (viewer.role !== UserRole.ADMIN && viewer.role !== UserRole.SUPER_ADMIN) {
@@ -74,6 +77,33 @@ export function assertReviewAuthority(viewer: OperixViewer): void {
       'You do not have access to this resource.',
     );
   }
+}
+
+/**
+ * Active review authority.
+ *
+ * - A Task that belongs to a Team (`teamId != null`) is reviewable by the Admin
+ *   who currently administers that Team. A historical `Task.reviewerUserId`
+ *   never grants Team review authority, so a former Team Admin loses it the
+ *   moment the Team is handed over and a newly appointed Team Admin gains it.
+ * - A Teamless Task keeps the named-reviewer rule unchanged.
+ * - `SUPER_ADMIN` is not widened: because `Team.adminId` always references an
+ *   ADMIN, a Super Admin holds Team review authority only when they are the
+ *   named reviewer of a Teamless Task, exactly as before.
+ */
+export function hasReviewAuthority(
+  viewer: OperixViewer,
+  task: {
+    teamId: string | null;
+    reviewerUserId: string | null;
+    team: { adminId: string } | null;
+  },
+): boolean {
+  if (task.teamId !== null) {
+    return isCurrentTeamAdmin(viewer, task.team);
+  }
+
+  return task.reviewerUserId !== null && task.reviewerUserId === viewer.userId;
 }
 
 /**
@@ -101,14 +131,18 @@ export async function resolveReviewableSubmission(
     throw submissionNotFound();
   }
 
+  if (submission.task.completionMode === TaskCompletionMode.DIRECT) {
+    throw reviewNotAllowed();
+  }
+
   if (
-    submission.task.completionMode === TaskCompletionMode.DIRECT ||
+    submission.task.teamId === null &&
     submission.task.reviewerUserId === null
   ) {
     throw reviewNotAllowed();
   }
 
-  if (submission.task.reviewerUserId !== viewer.userId) {
+  if (!hasReviewAuthority(viewer, submission.task)) {
     throw submissionNotFound();
   }
 

@@ -12,6 +12,7 @@ import { mapAttachmentResponse } from '../file/file.mapper.js';
 import { safeAttachmentSelect } from '../file/file.select.js';
 import type { SafeAttachmentResponse } from '../file/file.interface.js';
 import { buildTaskArtifactScopeWhere } from './policies/task-scope.policy.js';
+import { taskMutationAuthoritySelect } from './policies/task-mutation-authority.policy.js';
 import { TASK_ACTIVITY, TASK_ERROR_CODE } from './task.constant.js';
 import {
   getTaskAttachmentMutationDecision,
@@ -268,13 +269,14 @@ export class TaskAttachmentService {
     const task = await prisma.task.findFirst({
       where: {
         publicId: taskId,
+        AND: [buildTaskArtifactScopeWhere(viewer)],
       },
       select: {
+        ...taskMutationAuthoritySelect,
         id: true,
         scope: true,
         status: true,
         startedAt: true,
-        createdById: true,
         distribution: { select: { status: true } },
         assignments: {
           where: { unassignedAt: null },

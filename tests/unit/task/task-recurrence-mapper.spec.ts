@@ -6,6 +6,7 @@ import {
   TaskScope,
   TaskStatus,
   UserRole,
+  UserStatus,
 } from '../../../generated/prisma/enums';
 import type { ApplicationConfiguration } from '../../../src/config/configuration';
 import { PrismaService } from '../../../src/database/prisma.service';
@@ -15,9 +16,17 @@ import {
   mapTaskResponse,
   type TaskResponseSource,
 } from '../../../src/modules/task/task.mapper';
+import type { OperixViewer } from '../../../src/shared/auth/viewer.interface';
 
 const jestApi = import.meta.jest;
 const nextOccurrenceAt = new Date('2026-11-05T03:00:00.000Z');
+
+const superAdminViewer: OperixViewer = {
+  userId: 'owner-db',
+  role: UserRole.SUPER_ADMIN,
+  status: UserStatus.ACTIVE,
+  scope: { type: 'GLOBAL' },
+};
 
 function createSummarySource(distributionLeadMinutes: number | null) {
   return {
@@ -120,7 +129,7 @@ function createRecurrenceRecord(distributionLeadMinutes: number | null) {
 function createService(recurrence: ReturnType<typeof createRecurrenceRecord>) {
   const prisma = {
     taskRecurrence: {
-      findUnique: jestApi.fn().mockResolvedValue(recurrence),
+      findFirst: jestApi.fn().mockResolvedValue(recurrence),
     },
   } as unknown as PrismaService;
   const config = {
@@ -152,7 +161,7 @@ describe('Task recurrence summary mapping', () => {
       const recurrence = createRecurrenceRecord(lead);
       const task = mapTaskResponse(createTaskSource(lead), new Date());
       const dedicated = await createService(recurrence).getRecurrence(
-        {} as never,
+        superAdminViewer,
         recurrence.publicId,
       );
 

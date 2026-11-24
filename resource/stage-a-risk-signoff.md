@@ -1,0 +1,170 @@
+# Stage A Residual-Risk Sign-off
+
+Status: **OPEN — no item is accepted.** Every decision below is
+`AWAITING PRODUCT OWNER`. Engineering recorded the risk, its bound and a
+recommendation; engineering does not approve product risk on the owner's behalf.
+
+How to use: the product owner sets `Decision` to one of `ACCEPT`, `FIX`, or
+`DEFER` (with a target batch), fills `Owner`, `Decision date`, and confirms the
+`Review trigger`. A row is closed only when those fields are complete.
+`resource/stage-a-handoff.md` describes the shipped behavior these items refer to.
+
+Classification legend:
+
+- **SECURITY** — a weakness that could affect confidentiality, integrity or
+  authorization.
+- **OPERATIONAL** — a supported-workflow limitation with a process dependency.
+- **PRODUCT** — a functional or UX gap, not a security boundary.
+
+---
+
+## 1. Bounded request-scope read race
+
+- **Class:** SECURITY (low)
+- **Evidence:** `buildTaskScopeWhere`, `buildSubmissionScopeWhere` and
+  `buildMemberScopeWhere` filter reads with `teamId IN viewer.scope.teamIds`, a
+  snapshot taken once per request by `ViewerContextGuard`. A Team handover that
+  commits mid-request can still satisfy that snapshot for the remaining read.
+- **Bound:** reads only, one in-flight request, not observable across requests.
+  Writes do not rely on it: Task, Submission, attachment, recurrence, bulk,
+  inventory and Member updates re-authorize from live data inside a serializable
+  transaction (A2.1, A3, A3-R1, A-S1).
+- **Owner:** Product owner with engineering
+- **Severity:** Low — a just-demoted Admin may read one page/record that they
+  administered microseconds earlier.
+- **Business impact:** negligible confidentiality exposure; no privilege gain and
+  no unauthorized write.
+- **Recommendation:** ACCEPT. Closing it fully requires a relation-based read
+  predicate, which changes the accepted A3 `403` case to `404` and is a contract
+  change, so it should be its own authorized batch if it is ever done.
+- **Decision date:** —
+- **Review trigger:** any change to Task/Submission/Member read scope policies, or
+  any report of post-demotion data exposure.
+- **Decision:** AWAITING PRODUCT OWNER
+
+## 2. Historical Import requires a trained operator
+
+- **Class:** OPERATIONAL
+- **Evidence:** all import routes are `SUPER_ADMIN`-only and there is no frontend
+  import surface (`POST /api/v1/imports/members*`, `.../historical-tasks*`).
+- **Owner:** Product owner with operations
+- **Severity:** Medium (operational, not security)
+- **Business impact:** migration cannot be performed from the UI; it depends on a
+  trained operator with a privileged session and a prepared workbook. Errors abort
+  the transaction with `IMPORT_VERIFICATION_FAILED` rather than leaving partial data.
+- **Recommendation:** ACCEPT with a named operator and a written runbook before the
+  migration window.
+- **Decision date:** —
+- **Review trigger:** before any production data migration, or if an import UI is
+  scheduled.
+- **Decision:** AWAITING PRODUCT OWNER
+
+## 3. Team self-claim has no UI control
+
+- **Class:** PRODUCT
+- **Evidence:** `canToggleSelfClaim` is implemented and unit-tested on the frontend
+  but has no UI consumer; `TaskDetails` exposes only the legacy GLOBAL enable
+  button for `SUPER_ADMIN`. The API supports `allowSelfClaim` on Team Tasks.
+- **Owner:** Product owner
+- **Severity:** Low
+- **Business impact:** an Admin cannot enable self-claim on a Team Task from the UI,
+  and Members therefore never see a Claim action for those Tasks. No security effect.
+- **Recommendation:** DEFER to a product batch (either expose the toggle under the
+  tested predicate or remove the dormant capability).
+- **Decision date:** —
+- **Review trigger:** next Task workflow UX iteration.
+- **Decision:** AWAITING PRODUCT OWNER
+
+## 4. Historical reviewer attribution
+
+- **Class:** PRODUCT
+- **Evidence:** `Task.reviewer` keeps the reviewer chosen at creation and is not
+  rewritten by a Team handover; authority is resolved separately from
+  `Team.adminId` (A3-R1). No Reviewer field exists in any form.
+- **Owner:** Product owner
+- **Severity:** Informational
+- **Business impact:** after a handover the Task shows the original reviewer while
+  the current Team Admin acts. Could confuse an operator; cannot grant access.
+- **Recommendation:** ACCEPT; optionally relabel the field as "Originally assigned
+  reviewer" in a future UI batch.
+- **Decision date:** —
+- **Review trigger:** any Task detail redesign.
+- **Decision:** AWAITING PRODUCT OWNER
+
+## 5. Review notifications never resolve
+
+- **Class:** PRODUCT (low)
+- **Evidence:** submitting or resubmitting creates `TASK_SUBMITTED` /
+  `TASK_RESUBMITTED` notifications with `targetType: SUBMISSION` and never sets
+  `resolvedAt`. `resolveNotifications` is currently wired only for registration.
+  Unread counts use `readAt`, so badges are unaffected.
+- **Owner:** Product owner
+- **Severity:** Low
+- **Business impact:** a reviewer keeps a notification that still renders as
+  actionable after a decision; no count corruption and no authorization effect.
+- **Recommendation:** ACCEPT for V1; schedule resolution inside the review
+  transaction in a later batch.
+- **Decision date:** —
+- **Review trigger:** notification center redesign or a reviewer complaint.
+- **Decision:** AWAITING PRODUCT OWNER
+
+## 6. Activity metadata sanitation hygiene
+
+- **Class:** SECURITY (hygiene, latent)
+- **Evidence:** Activity metadata is filtered by a per-action allowlist
+  (`activity-metadata.helper.ts`). Member import writes `MEMBERS_IMPORTED`
+  directly, which bypasses the helper; the allowlist instead contains an unused
+  `MEMBER_IMPORT_EXECUTED` entry. The stored payload is an import profile id and
+  three row counts — no personal data.
+- **Owner:** Engineering owner
+- **Severity:** Low today; latent for future edits to that payload
+- **Business impact:** no current disclosure. The risk is that a future field added
+  to that payload would not pass through any allowlist.
+- **Recommendation:** FIX in a small test-only-impact batch (route the write through
+  `writeActivity` and align the action name); safe to DEFER past release.
+- **Decision date:** —
+- **Review trigger:** any change to import Activity metadata.
+- **Decision:** AWAITING PRODUCT OWNER
+
+## 7. Stale frontend permissions after a Team transfer
+
+- **Class:** PRODUCT (UX)
+- **Evidence:** `hasTaskManagementAuthority`, `hasReviewAuthority`,
+  `canAssignTask` and the attachment gates read `viewer.scope.teamIds` from the
+  session payload; the backend re-resolves authority on every request.
+- **Owner:** Product owner
+- **Severity:** Low
+- **Business impact:** until the viewer payload refreshes, a former Team Admin may
+  see controls that fail with `404`/`403`, and a new Team Admin may miss controls.
+  The error direction is always fail-closed at the API.
+- **Recommendation:** ACCEPT; optional polish is to refetch the viewer after a Team
+  mutation.
+- **Decision date:** —
+- **Review trigger:** any Team management UI change.
+- **Decision:** AWAITING PRODUCT OWNER
+
+---
+
+## Not risk-acceptance items
+
+Two release-mechanics gaps are **not** on this list because they must be fixed, not
+accepted:
+
+1. Untracked source modules that tracked code imports (the release commit must
+   include them; see the release manifest in the Stage A handoff process).
+2. A clean checkout must generate the Prisma Client before building; `pnpm build`
+   now does this, and the deployment sequence is documented in `README.md`.
+
+## Sign-off summary
+
+| #   | Item                                   | Class       | Decision               |
+| --- | -------------------------------------- | ----------- | ---------------------- |
+| 1   | Bounded request-scope read race        | SECURITY    | AWAITING PRODUCT OWNER |
+| 2   | Historical Import operator requirement | OPERATIONAL | AWAITING PRODUCT OWNER |
+| 3   | Team self-claim UI limitation          | PRODUCT     | AWAITING PRODUCT OWNER |
+| 4   | Historical reviewer attribution        | PRODUCT     | AWAITING PRODUCT OWNER |
+| 5   | Unresolved review notifications        | PRODUCT     | AWAITING PRODUCT OWNER |
+| 6   | Activity metadata sanitation hygiene   | SECURITY    | AWAITING PRODUCT OWNER |
+| 7   | Stale frontend permissions             | PRODUCT     | AWAITING PRODUCT OWNER |
+
+Product owner approval: ____________________ Date: ____________

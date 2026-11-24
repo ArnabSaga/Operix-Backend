@@ -9,6 +9,7 @@ import {
 import { PrismaService } from '../../../src/database/prisma.service';
 import { TaskAttachmentService } from '../../../src/modules/task/task-attachment.service';
 import { TASK_ERROR_CODE } from '../../../src/modules/task/task.constant';
+import { buildTaskArtifactScopeWhere } from '../../../src/modules/task/policies/task-scope.policy';
 import {
   areTaskAttachmentsEditable,
   canMutateTaskAttachments,
@@ -21,6 +22,8 @@ const jestApi = import.meta.jest;
 describe('canMutateTaskAttachments', () => {
   const baseTask = {
     createdById: 'owner-db',
+    teamId: 'team-a' as string | null,
+    team: { adminId: 'owner-db' } as { adminId: string } | null,
     responsibleUserId: null,
     scope: TaskScope.TEAM,
     status: TaskStatus.PENDING,
@@ -66,6 +69,66 @@ describe('canMutateTaskAttachments', () => {
         responsibleUserId: 'other-admin-db',
       }),
     ).toBe(true);
+  });
+
+  it('follows the current Team Admin for a Team bound Task', () => {
+    const transferredTask = {
+      ...baseTask,
+      createdById: 'former-admin-db',
+      team: { adminId: 'current-admin-db' },
+    };
+
+    expect(
+      canMutateTaskAttachments(
+        viewer(UserRole.ADMIN, 'current-admin-db'),
+        transferredTask,
+      ),
+    ).toBe(true);
+    expect(
+      canMutateTaskAttachments(
+        viewer(UserRole.ADMIN, 'former-admin-db'),
+        transferredTask,
+      ),
+    ).toBe(false);
+    expect(
+      canMutateTaskAttachments(
+        viewer(UserRole.SUPER_ADMIN, 'chief-db'),
+        transferredTask,
+      ),
+    ).toBe(true);
+    expect(
+      getTaskAttachmentMutationDecision(
+        viewer(UserRole.ADMIN, 'former-admin-db'),
+        transferredTask,
+      ),
+    ).toEqual({ allowed: false, reason: 'FORBIDDEN' });
+    expect(
+      getTaskAttachmentMutationDecision(
+        viewer(UserRole.ADMIN, 'current-admin-db'),
+        transferredTask,
+      ),
+    ).toEqual({ allowed: true, authority: 'OWNER_ADMIN' });
+  });
+
+  it('keeps the creator rule for a Teamless Task', () => {
+    const teamlessTask = {
+      ...baseTask,
+      teamId: null,
+      team: null,
+    };
+
+    expect(
+      canMutateTaskAttachments(
+        viewer(UserRole.ADMIN, 'owner-db'),
+        teamlessTask,
+      ),
+    ).toBe(true);
+    expect(
+      canMutateTaskAttachments(
+        viewer(UserRole.ADMIN, 'other-admin-db'),
+        teamlessTask,
+      ),
+    ).toBe(false);
   });
 
   it('separates authority failures from lifecycle and broadcast locks', () => {
@@ -253,6 +316,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.PENDING,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [],
         }),
@@ -273,6 +338,38 @@ describe('TaskAttachmentService mutation policy', () => {
     expect(storage.validateFiles).not.toHaveBeenCalled();
   });
 
+  it('masks a foreign Team Task attachment mutation as not found', async () => {
+    const prisma = {
+      task: {
+        findFirst: jestApi.fn().mockResolvedValue(null),
+      },
+    } as unknown as PrismaService;
+    const storage = { validateFiles: jestApi.fn() };
+    const service = new TaskAttachmentService(prisma, storage as never);
+
+    await expect(
+      service.uploadTaskAttachments(
+        viewer(UserRole.ADMIN, 'former-admin-db'),
+        '11111111-1111-4111-8111-111111111111',
+        [],
+      ),
+    ).rejects.toMatchObject({
+      status: HttpStatus.NOT_FOUND,
+      response: { code: TASK_ERROR_CODE.TASK_NOT_FOUND },
+    });
+    expect(storage.validateFiles).not.toHaveBeenCalled();
+
+    const calls = (
+      prisma.task.findFirst as unknown as { mock: { calls: unknown[][] } }
+    ).mock.calls;
+    const argument = (calls[0]?.[0] ?? {}) as {
+      where: { AND: unknown[] };
+    };
+    expect(argument.where.AND).toEqual([
+      buildTaskArtifactScopeWhere(viewer(UserRole.ADMIN, 'former-admin-db')),
+    ]);
+  });
+
   it('allows the current Responsible Member to reach service-level upload validation', async () => {
     const validationError = new Error('validation reached');
     const prisma = {
@@ -283,6 +380,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.ASSIGNED,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -313,6 +412,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.IN_PROGRESS,
           startedAt: new Date('2026-09-28T00:00:00.000Z'),
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -343,6 +444,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.ASSIGNED,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: null,
+          team: null,
           distribution: { status: TaskDistributionStatus.SENT },
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -372,6 +475,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.PENDING,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [],
         }),
@@ -399,6 +504,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.ASSIGNED,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'other-admin-db' }],
         }),
@@ -426,6 +533,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.PENDING,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'other-member-db' }],
         }),
@@ -453,6 +562,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.PENDING,
           startedAt: null,
           createdById: 'member-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [],
         }),
@@ -480,6 +591,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.PENDING,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: null,
+          team: null,
           distribution: { status: TaskDistributionStatus.SENT },
           assignments: [],
         }),
@@ -510,6 +623,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.ASSIGNED,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: { status: TaskDistributionStatus.SENT },
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -540,6 +655,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.ASSIGNED,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: { status: TaskDistributionStatus.CANCELLED },
           assignments: [],
         }),
@@ -586,6 +703,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.ASSIGNED,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -629,6 +748,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.ASSIGNED,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: null,
+          team: null,
           distribution: { status: TaskDistributionStatus.SENT },
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -672,6 +793,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.ASSIGNED,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -715,6 +838,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.ASSIGNED,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -749,6 +874,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.ASSIGNED,
           startedAt: null,
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'new-member-db' }],
         }),
@@ -776,6 +903,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.IN_PROGRESS,
           startedAt: new Date('2026-09-28T00:00:00.000Z'),
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -819,6 +948,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.IN_PROGRESS,
           startedAt: new Date('2026-09-28T00:00:00.000Z'),
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -861,6 +992,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.IN_PROGRESS,
           startedAt: new Date('2026-09-28T00:00:00.000Z'),
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -904,6 +1037,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.SUBMITTED,
           startedAt: new Date('2026-09-28T00:00:00.000Z'),
           createdById: 'owner-db',
+          teamId: 'team-a',
+          team: { adminId: 'owner-db' },
           distribution: null,
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -935,6 +1070,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.IN_PROGRESS,
           startedAt: new Date('2026-09-28T00:00:00.000Z'),
           createdById: 'owner-db',
+          teamId: null,
+          team: null,
           distribution: { status: TaskDistributionStatus.SENT },
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -964,6 +1101,8 @@ describe('TaskAttachmentService mutation policy', () => {
           status: TaskStatus.IN_PROGRESS,
           startedAt: new Date('2026-09-28T00:00:00.000Z'),
           createdById: 'owner-db',
+          teamId: null,
+          team: null,
           distribution: { status: TaskDistributionStatus.SENT },
           assignments: [{ responsibleUserId: 'member-db' }],
         }),
@@ -994,6 +1133,8 @@ describe('TaskAttachmentService mutation policy', () => {
         status: TaskStatus.IN_PROGRESS,
         startedAt: new Date('2026-09-28T00:00:00.000Z'),
         createdById: 'owner-db',
+        teamId: 'team-a',
+        team: { adminId: 'owner-db' },
         distribution: null,
         assignments: [{ responsibleUserId: 'member-db' }],
       })
@@ -1003,6 +1144,8 @@ describe('TaskAttachmentService mutation policy', () => {
         status: TaskStatus.SUBMITTED,
         startedAt: new Date('2026-09-28T00:00:00.000Z'),
         createdById: 'owner-db',
+        teamId: 'team-a',
+        team: { adminId: 'owner-db' },
         distribution: null,
         assignments: [{ responsibleUserId: 'member-db' }],
       });

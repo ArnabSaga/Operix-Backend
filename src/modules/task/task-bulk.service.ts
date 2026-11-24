@@ -33,24 +33,23 @@ import {
   TASK_ERROR_CODE,
   TASK_NOTIFICATION,
 } from './task.constant.js';
-import type { BulkTaskResponse } from './task.interface.js';
+import type {
+  BulkRecipientPreviewResponse,
+  BulkTaskResponse,
+} from './task.interface.js';
+import {
+  assertBulkRecipientsEligible,
+  assertTeamAssignable,
+  blockedTeamEligibility,
+  buildBulkRecipientDiagnostics,
+  evaluateBulkRecipients,
+  evaluateTeamAdminReviewer,
+  type BulkRecipient,
+} from './task-bulk-recipients.js';
 import { generateTaskReferenceCode } from './task-reference.js';
 
 const BULK_TASK_TRANSACTION_TIMEOUT_MS = 60_000;
 const BULK_RECURRENCE_BATCH_SIZE = 25;
-
-interface BulkRecipient {
-  id: string;
-  name: string;
-  email: string;
-  role: UserRole;
-  teamMembership: {
-    team: {
-      id: string;
-      admin: { id: string; role: UserRole; status: UserStatus };
-    };
-  } | null;
-}
 
 interface BulkTemplate {
   createdById: string;
@@ -104,7 +103,11 @@ export class TaskBulkService {
       async (tx) => {
         const teamId = await this.resolveTeamId(tx, dto.scope, dto.teamId);
         const recipients = await this.resolveRecipients(tx, dto.scope, teamId);
-        this.assertRecipients(recipients);
+        assertBulkRecipientsEligible(
+          dto.scope,
+          evaluateBulkRecipients(recipients),
+          dto.scope === TaskBatchScope.TEAM ? (dto.teamId ?? null) : null,
+        );
         const categoryId = await this.resolveCategoryId(tx, dto.categoryId);
         const template: BulkTemplate = {
           createdById: viewer.userId,
@@ -164,6 +167,67 @@ export class TaskBulkService {
 
     await this.sendAssignmentMails(result.mails);
     return result.response;
+  }
+
+  /**
+   * Read-only eligibility preview for the Everyone configuration form.
+   *
+   * It reuses the exact recipient resolution and reviewer evaluation the create
+   * command applies, but performs no writes and never raises the assignment
+   * conflict: the UI needs an answer, not an error. Creation always revalidates
+   * inside its own serializable transaction.
+   */
+  async previewBulkRecipients(
+    scope: TaskBatchScope,
+    teamPublicId?: string,
+  ): Promise<BulkRecipientPreviewResponse> {
+    this.assertScope(scope, teamPublicId);
+
+    if (scope === TaskBatchScope.GLOBAL) {
+      const recipients = await this.resolveRecipients(this.prisma, scope, null);
+      return {
+        scope,
+        team: null,
+        eligibility: evaluateBulkRecipients(recipients),
+      };
+    }
+
+    const team = await this.prisma.team.findFirst({
+      where: { publicId: teamPublicId! },
+      select: {
+        id: true,
+        publicId: true,
+        name: true,
+        admin: { select: { id: true, role: true, status: true } },
+      },
+    });
+    if (!team) {
+      return {
+        scope,
+        team: null,
+        eligibility: blockedTeamEligibility(scope, 'TEAM_UNAVAILABLE'),
+      };
+    }
+
+    const responseTeam = { id: team.publicId, name: team.name };
+    if (evaluateTeamAdminReviewer(team.admin)) {
+      return {
+        scope,
+        team: responseTeam,
+        eligibility: blockedTeamEligibility(scope, 'TEAM_WITHOUT_ACTIVE_ADMIN'),
+      };
+    }
+
+    const recipients = await this.resolveRecipients(
+      this.prisma,
+      scope,
+      team.id,
+    );
+    return {
+      scope,
+      team: responseTeam,
+      eligibility: evaluateBulkRecipients(recipients),
+    };
   }
 
   async reconcileDueRecurrences(now: Date): Promise<{
@@ -254,7 +318,10 @@ export class TaskBulkService {
               recurrence.scope,
               recurrence.teamId,
             );
-            this.assertRecipients(recipients);
+            assertBulkRecipientsEligible(
+              recurrence.scope,
+              evaluateBulkRecipients(recipients),
+            );
           } catch (error) {
             if (!(error instanceof AppException)) throw error;
             await this.recordBlocked(
@@ -457,6 +524,7 @@ export class TaskBulkService {
   ): Promise<BulkRecipient[]> {
     const select = {
       id: true,
+      publicId: true,
       name: true,
       email: true,
       role: true,
@@ -465,6 +533,8 @@ export class TaskBulkService {
           team: {
             select: {
               id: true,
+              publicId: true,
+              name: true,
               admin: { select: { id: true, role: true, status: true } },
             },
           },
@@ -486,6 +556,10 @@ export class TaskBulkService {
         HttpStatus.CONFLICT,
         TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
         'The selected Team is unavailable.',
+        buildBulkRecipientDiagnostics(
+          scope,
+          blockedTeamEligibility(scope, 'TEAM_UNAVAILABLE'),
+        ),
       );
     }
     return tx.user.findMany({
@@ -499,35 +573,9 @@ export class TaskBulkService {
           { role: UserRole.MEMBER, teamMembership: { teamId } },
         ],
       },
-      select: {
-        ...select,
-      },
+      select,
       orderBy: [{ role: 'asc' }, { id: 'asc' }],
     });
-  }
-
-  private assertRecipients(recipients: BulkRecipient[]): void {
-    if (recipients.length === 0) {
-      throw new AppException(
-        HttpStatus.CONFLICT,
-        TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
-        'No active Admin or Member recipients are available.',
-      );
-    }
-    for (const recipient of recipients) {
-      if (recipient.role !== UserRole.MEMBER) continue;
-      const reviewer = recipient.teamMembership?.team.admin;
-      if (
-        reviewer?.role !== UserRole.ADMIN ||
-        reviewer.status !== UserStatus.ACTIVE
-      ) {
-        throw new AppException(
-          HttpStatus.CONFLICT,
-          TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
-          'Every active Member must have an active Team Admin reviewer.',
-        );
-      }
-    }
   }
 
   private assertScope(scope: TaskBatchScope, teamId?: string): void {
@@ -550,20 +598,14 @@ export class TaskBulkService {
   ): Promise<string | null> {
     if (scope === TaskBatchScope.GLOBAL) return null;
     const team = await tx.team.findFirst({
-      where: {
-        publicId: publicId!,
-        admin: { role: UserRole.ADMIN, status: UserStatus.ACTIVE },
+      where: { publicId: publicId! },
+      select: {
+        id: true,
+        publicId: true,
+        admin: { select: { id: true, role: true, status: true } },
       },
-      select: { id: true },
     });
-    if (!team) {
-      throw new AppException(
-        HttpStatus.CONFLICT,
-        TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
-        'The selected Team must have an active Admin.',
-      );
-    }
-    return team.id;
+    return assertTeamAssignable(scope, team, publicId ?? null).id;
   }
 
   private async resolveCategoryId(

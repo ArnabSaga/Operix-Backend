@@ -29,13 +29,15 @@ import { TaskBulkService } from './task-bulk.service.js';
     AiModule,
   ],
   controllers: [
+    // Static `tasks/bulk` routes are registered before parameterized `tasks/:id`
+    // routes so `bulk` can never be interpreted as a Task public id.
+    TaskBulkController,
     TaskController,
     TaskAttachmentController,
     TaskRecurrenceController,
     TaskAutomationController,
     TaskAiController,
     TaskAssignmentAiController,
-    TaskBulkController,
   ],
   providers: [
     TaskService,

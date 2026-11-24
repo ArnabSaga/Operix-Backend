@@ -28,14 +28,18 @@ const jestApi = import.meta.jest;
 
 const fixedDate = new Date('2026-08-21T10:00:00.000Z');
 
-function createViewer(role: UserRole = UserRole.ADMIN): OperixViewer {
+function createViewer(
+  role: UserRole = UserRole.ADMIN,
+  userId?: string,
+): OperixViewer {
   return {
     userId:
-      role === UserRole.ADMIN
+      userId ??
+      (role === UserRole.ADMIN
         ? 'admin-a'
         : role === UserRole.MEMBER
           ? 'member-a'
-          : 'chief-a',
+          : 'chief-a'),
     role,
     status: UserStatus.ACTIVE,
     scope:
@@ -77,8 +81,14 @@ function createSubmissionRecord(
     status?: TaskStatus;
     submittedById?: string;
     reviewerUserId?: string;
+    teamId?: string | null;
+    teamAdminId?: string | null;
   } = {},
 ) {
+  const teamless =
+    overrides.teamId === null ||
+    (overrides.teamId === undefined && overrides.teamAdminId === null);
+
   return {
     id: overrides.id ?? 'submission-a',
     taskId: 'task-a',
@@ -88,8 +98,9 @@ function createSubmissionRecord(
       id: 'task-a',
       status: overrides.status ?? TaskStatus.SUBMITTED,
       completionMode: TaskCompletionMode.REVIEW_REQUIRED,
+      teamId: teamless ? null : (overrides.teamId ?? 'team-a'),
       reviewerUserId: overrides.reviewerUserId ?? 'admin-a',
-      team: { adminId: 'admin-a' },
+      team: teamless ? null : { adminId: overrides.teamAdminId ?? 'admin-a' },
     },
   };
 }
@@ -426,7 +437,7 @@ describe('ReviewService', () => {
     );
   });
 
-  it('lets the explicit Super Admin reviewer approve an Admin submission', async () => {
+  it('lets the explicit Super Admin reviewer approve a Teamless submission', async () => {
     const review = createReview({
       reviewer: { id: 'chief-a', name: 'Chief A' },
     });
@@ -434,6 +445,7 @@ describe('ReviewService', () => {
       submission: createSubmissionRecord({
         submittedById: 'admin-a',
         reviewerUserId: 'chief-a',
+        teamAdminId: null,
       }),
       review,
     });
@@ -456,6 +468,62 @@ describe('ReviewService', () => {
       1,
       expect.objectContaining({
         data: expect.objectContaining({ changedById: 'chief-a' }) as object,
+      }),
+    );
+  });
+
+  it('refuses a Super Admin on a Team bound submission without widening authority', async () => {
+    const tx = createTx({
+      submission: createSubmissionRecord({
+        reviewerUserId: 'chief-a',
+        teamAdminId: 'admin-b',
+      }),
+    });
+    const { service } = createService(tx);
+
+    await expect(
+      service.createReview(createViewer(UserRole.SUPER_ADMIN), 'submission-a', {
+        action: TaskReviewAction.APPROVE,
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.NOT_FOUND,
+      response: { code: SUBMISSION_ERROR_CODE.SUBMISSION_NOT_FOUND },
+    });
+    expect(tx.taskReview.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses the former Team Admin and allows the newly appointed one', async () => {
+    const transferred = createSubmissionRecord({
+      reviewerUserId: 'admin-a',
+      teamAdminId: 'admin-b',
+    });
+    const former = createTx({ submission: transferred });
+    const appointed = createTx({ submission: transferred });
+
+    await expect(
+      createService(former).service.createReview(
+        createViewer(),
+        'submission-a',
+        { action: TaskReviewAction.APPROVE },
+      ),
+    ).rejects.toMatchObject({
+      status: HttpStatus.NOT_FOUND,
+      response: { code: SUBMISSION_ERROR_CODE.SUBMISSION_NOT_FOUND },
+    });
+    expect(former.taskReview.create).not.toHaveBeenCalled();
+    expect(former.task.update).not.toHaveBeenCalled();
+    expect(former.taskStatusHistory.create).not.toHaveBeenCalled();
+
+    await expect(
+      createService(appointed).service.createReview(
+        createViewer(UserRole.ADMIN, 'admin-b'),
+        'submission-a',
+        { action: TaskReviewAction.APPROVE },
+      ),
+    ).resolves.toBeDefined();
+    expect(appointed.taskReview.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ reviewerId: 'admin-b' }) as object,
       }),
     );
   });

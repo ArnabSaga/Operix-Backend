@@ -1,7 +1,10 @@
 import { HttpStatus } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { utils, write } from 'xlsx';
 import { UserRole, UserStatus } from '../../../generated/prisma/enums';
 import { ProfileRecognizer } from '../../../src/modules/import/analyzers/profile-recognizer';
+import { ImportHistoricalTasksDto } from '../../../src/modules/import/dto/import-historical-tasks.dto';
 import { IMPORT_TYPE } from '../../../src/modules/import/import.constant';
 import { ImportErrorReportService } from '../../../src/modules/import/import-error-report.service';
 import { ImportService } from '../../../src/modules/import/import.service';
@@ -109,6 +112,15 @@ function expectAppException(
 
   expect(exception.getStatus()).toBe(status);
   expect(exception.getResponse()).toMatchObject({ code });
+}
+
+async function captureRejection(operation: Promise<unknown>): Promise<unknown> {
+  return operation.then(
+    () => {
+      throw new Error('Expected the operation to reject.');
+    },
+    (error: unknown) => error,
+  );
 }
 
 interface MockCallReader<TArgument> {
@@ -590,11 +602,23 @@ describe('ImportService', () => {
       user: {
         findMany: jestApi
           .fn()
-          .mockResolvedValueOnce([{ id: 'member-a', employeeId: 'EMP-001' }])
+          .mockResolvedValueOnce([
+            {
+              id: 'member-a',
+              employeeId: 'EMP-001',
+              teamMembership: { teamId: 'team-a' },
+            },
+          ])
           .mockResolvedValueOnce([
             { id: 'admin-a', email: 'admin@example.com' },
           ])
-          .mockResolvedValueOnce([{ id: 'member-a', role: 'MEMBER' }])
+          .mockResolvedValueOnce([
+            {
+              id: 'member-a',
+              role: 'MEMBER',
+              teamMembership: { teamId: 'team-a' },
+            },
+          ])
           .mockResolvedValueOnce([{ id: 'admin-a' }]),
       },
       team: {
@@ -838,11 +862,23 @@ describe('ImportService', () => {
       user: {
         findMany: jestApi
           .fn()
-          .mockResolvedValueOnce([{ id: 'member-a', employeeId: 'EMP-001' }])
+          .mockResolvedValueOnce([
+            {
+              id: 'member-a',
+              employeeId: 'EMP-001',
+              teamMembership: { teamId: 'team-a' },
+            },
+          ])
           .mockResolvedValueOnce([
             { id: 'admin-a', email: 'admin@example.com' },
           ])
-          .mockResolvedValueOnce([{ id: 'member-a', role: 'MEMBER' }])
+          .mockResolvedValueOnce([
+            {
+              id: 'member-a',
+              role: 'MEMBER',
+              teamMembership: { teamId: 'team-a' },
+            },
+          ])
           .mockResolvedValueOnce([{ id: 'admin-a' }]),
       },
       team: {
@@ -1025,11 +1061,23 @@ describe('ImportService', () => {
       user: {
         findMany: jestApi
           .fn()
-          .mockResolvedValueOnce([{ id: 'member-a', employeeId: 'EMP-001' }])
+          .mockResolvedValueOnce([
+            {
+              id: 'member-a',
+              employeeId: 'EMP-001',
+              teamMembership: { teamId: 'team-a' },
+            },
+          ])
           .mockResolvedValueOnce([
             { id: 'admin-a', email: 'admin@example.com' },
           ])
-          .mockResolvedValueOnce([{ id: 'member-a', role: 'MEMBER' }])
+          .mockResolvedValueOnce([
+            {
+              id: 'member-a',
+              role: 'MEMBER',
+              teamMembership: { teamId: 'team-a' },
+            },
+          ])
           .mockResolvedValueOnce([{ id: 'admin-a' }]),
       },
       team: {
@@ -1095,11 +1143,23 @@ describe('ImportService', () => {
       user: {
         findMany: jestApi
           .fn()
-          .mockResolvedValueOnce([{ id: 'member-a', employeeId: 'EMP-001' }])
+          .mockResolvedValueOnce([
+            {
+              id: 'member-a',
+              employeeId: 'EMP-001',
+              teamMembership: { teamId: 'team-a' },
+            },
+          ])
           .mockResolvedValueOnce([
             { id: 'admin-a', email: 'admin@example.com' },
           ])
-          .mockResolvedValueOnce([{ id: 'member-a', role: 'MEMBER' }])
+          .mockResolvedValueOnce([
+            {
+              id: 'member-a',
+              role: 'MEMBER',
+              teamMembership: { teamId: 'team-a' },
+            },
+          ])
           .mockResolvedValueOnce([{ id: 'admin-a' }]),
       },
       team: {
@@ -1164,7 +1224,13 @@ describe('ImportService', () => {
       user: {
         findMany: jestApi
           .fn()
-          .mockResolvedValueOnce([{ id: 'member-a', employeeId: 'EMP-001' }])
+          .mockResolvedValueOnce([
+            {
+              id: 'member-a',
+              employeeId: 'EMP-001',
+              teamMembership: { teamId: 'team-a' },
+            },
+          ])
           .mockResolvedValueOnce([
             { id: 'admin-a', email: 'admin@example.com' },
           ]),
@@ -1213,4 +1279,408 @@ describe('ImportService', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(prisma.activityLog.create).not.toHaveBeenCalled();
   });
+});
+
+function historicalWorkbook(
+  referenceCode = 'TASK-001',
+  teamId = 'team-a',
+): Express.Multer.File {
+  return workbookFile('Tasks', [
+    [
+      'Task Reference',
+      'Title',
+      'Status',
+      'Team ID',
+      'Member Employee ID',
+      'Created By Email',
+      'Assigned By Email',
+      'Created At',
+      'Assigned At',
+      'Started At',
+      'Completed At',
+    ],
+    [
+      referenceCode,
+      'Completed Historical Task',
+      'COMPLETED',
+      teamId,
+      'EMP-001',
+      'admin@example.com',
+      'admin@example.com',
+      '2026-08-18T08:00:00Z',
+      '2026-08-18T09:00:00Z',
+      '2026-08-18T10:00:00Z',
+      '2026-08-20T10:00:00Z',
+    ],
+  ]);
+}
+
+function historicalImportMocks(input: {
+  previewTeamId: string | null;
+  transactionTeamId?: string | null;
+  existingTask?: boolean;
+}) {
+  const previewMembership =
+    input.previewTeamId === null ? null : { teamId: input.previewTeamId };
+  const transactionTeamId =
+    input.transactionTeamId === undefined
+      ? input.previewTeamId
+      : input.transactionTeamId;
+  const transactionMembership =
+    transactionTeamId === null ? null : { teamId: transactionTeamId };
+  let created = false;
+
+  return {
+    team: {
+      findMany: jestApi
+        .fn()
+        .mockResolvedValue([{ id: 'team-a', publicId: 'team-a' }]),
+    },
+    user: {
+      findMany: jestApi
+        .fn()
+        .mockImplementation(
+          (argument: {
+            where?: Record<string, unknown>;
+            select?: Record<string, unknown>;
+          }) => {
+            const where = argument?.where ?? {};
+
+            if ('employeeId' in where) {
+              return Promise.resolve([
+                {
+                  id: 'member-a',
+                  employeeId: 'EMP-001',
+                  teamMembership: previewMembership,
+                },
+              ]);
+            }
+
+            if ('email' in where) {
+              return Promise.resolve([
+                { id: 'admin-a', email: 'admin@example.com' },
+              ]);
+            }
+
+            if (argument.select && 'teamMembership' in argument.select) {
+              return Promise.resolve([
+                {
+                  id: 'member-a',
+                  role: 'MEMBER',
+                  teamMembership: transactionMembership,
+                },
+              ]);
+            }
+
+            return Promise.resolve([{ id: 'admin-a' }]);
+          },
+        ),
+    },
+    task: {
+      findMany: jestApi
+        .fn()
+        .mockImplementation(() =>
+          Promise.resolve(
+            created || input.existingTask ? [existingHistoricalTask()] : [],
+          ),
+        ),
+      createManyAndReturn: jestApi.fn().mockImplementation(() => {
+        created = true;
+        return Promise.resolve([{ id: 'task-a', referenceCode: 'TASK-001' }]);
+      }),
+    },
+    taskAssignment: {
+      createMany: jestApi.fn().mockResolvedValue({ count: 1 }),
+    },
+    taskStatusHistory: {
+      createMany: jestApi.fn().mockResolvedValue({ count: 1 }),
+    },
+    activityLog: { create: jestApi.fn() },
+  };
+}
+
+describe('ImportService historical cross-Team membership', () => {
+  it('reports no warning when the assignee is in the source Team', async () => {
+    const { service } = createService(
+      historicalImportMocks({ previewTeamId: 'team-a' }),
+    );
+
+    const preview = await service.preview(
+      viewer(),
+      IMPORT_TYPE.HISTORICAL_TASK,
+      historicalWorkbook(),
+    );
+
+    expect(
+      preview.issues.some(
+        (issue) => issue.code === 'HISTORICAL_TEAM_MEMBERSHIP_CONFLICT',
+      ),
+    ).toBe(false);
+    expect(preview.summary.warningCount).toBe(0);
+    expect(preview.summary.candidateRows).toBe(1);
+  });
+
+  it('warns without blocking when the assignee is no longer in the source Team', async () => {
+    const { service } = createService(
+      historicalImportMocks({ previewTeamId: 'team-b' }),
+    );
+
+    const preview = await service.preview(
+      viewer(),
+      IMPORT_TYPE.HISTORICAL_TASK,
+      historicalWorkbook(),
+    );
+
+    const issue = preview.issues.find(
+      (entry) => entry.code === 'HISTORICAL_TEAM_MEMBERSHIP_CONFLICT',
+    );
+    expect(issue).toMatchObject({
+      severity: 'WARNING',
+      field: 'teamId',
+      sourceValue: 'team-a',
+      normalizedValue: 'team-a',
+    });
+    expect(preview.canImport).toBe(true);
+    expect(preview.summary).toMatchObject({
+      candidateRows: 1,
+      invalidRows: 0,
+      conflictRows: 0,
+      warningCount: 1,
+    });
+  });
+
+  it('keeps personal data out of the membership warning', async () => {
+    const { service } = createService(
+      historicalImportMocks({ previewTeamId: 'team-b' }),
+    );
+
+    const preview = await service.preview(
+      viewer(),
+      IMPORT_TYPE.HISTORICAL_TASK,
+      historicalWorkbook(),
+    );
+
+    const issue = preview.issues.find(
+      (entry) => entry.code === 'HISTORICAL_TEAM_MEMBERSHIP_CONFLICT',
+    );
+    const serialized = JSON.stringify(issue);
+    expect(serialized).not.toContain('EMP-001');
+    expect(serialized).not.toContain('admin@example.com');
+  });
+
+  it('keeps an unresolved Team blocking and free of the membership warning', async () => {
+    const { service } = createService({
+      ...historicalImportMocks({ previewTeamId: 'team-b' }),
+      team: { findMany: jestApi.fn().mockResolvedValue([]) },
+    });
+
+    const preview = await service.preview(
+      viewer(),
+      IMPORT_TYPE.HISTORICAL_TASK,
+      historicalWorkbook(),
+    );
+
+    expect(preview.summary.invalidRows).toBe(1);
+    expect(preview.canImport).toBe(false);
+    expect(preview.issues.map((issue) => issue.code)).toContain(
+      'TEAM_NOT_RESOLVED',
+    );
+    expect(preview.issues.map((issue) => issue.code)).not.toContain(
+      'HISTORICAL_TEAM_MEMBERSHIP_CONFLICT',
+    );
+  });
+
+  it('warns on an already present cross-Team row without changing its disposition', async () => {
+    const { service, prisma } = createService(
+      historicalImportMocks({
+        previewTeamId: 'team-b',
+        existingTask: true,
+      }),
+    );
+    const file = historicalWorkbook();
+
+    const preview = await service.preview(
+      viewer(),
+      IMPORT_TYPE.HISTORICAL_TASK,
+      file,
+    );
+    expect(preview.summary.alreadyPresentRows).toBe(1);
+    expect(preview.summary.candidateRows).toBe(0);
+    expect(preview.issues.map((issue) => issue.code)).toContain(
+      'HISTORICAL_TEAM_MEMBERSHIP_CONFLICT',
+    );
+
+    const result = await service.importHistoricalTasks(viewer(), file);
+
+    expect(result.summary).toMatchObject({
+      importedRows: 0,
+      alreadyPresentRows: 1,
+    });
+    expect(prisma.task.createManyAndReturn).not.toHaveBeenCalled();
+    expect(prisma.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  it('blocks execution of cross-Team candidates without acknowledgement', async () => {
+    const { service, prisma } = createService(
+      historicalImportMocks({ previewTeamId: 'team-b' }),
+    );
+
+    const error = await captureRejection(
+      service.importHistoricalTasks(viewer(), historicalWorkbook()),
+    );
+
+    expectAppException(error, 409, 'IMPORT_EXECUTION_BLOCKED');
+    const details = (
+      error as { getResponse: () => { details?: Record<string, unknown> } }
+    ).getResponse().details;
+    expect(details).toMatchObject({
+      code: 'HISTORICAL_TEAM_MEMBERSHIP_CONFLICT',
+      rowCount: 1,
+      sourceRows: [2],
+    });
+
+    expect(prisma.task.createManyAndReturn).not.toHaveBeenCalled();
+    expect(prisma.taskAssignment.createMany).not.toHaveBeenCalled();
+    expect(prisma.taskStatusHistory.createMany).not.toHaveBeenCalled();
+    expect(prisma.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  it('imports cross-Team candidates with acknowledgement and keeps the source Team', async () => {
+    const { service, prisma } = createService(
+      historicalImportMocks({ previewTeamId: 'team-b' }),
+    );
+
+    const result = await service.importHistoricalTasks(
+      viewer(),
+      historicalWorkbook(),
+      { acknowledgeCrossTeamHistory: true },
+    );
+
+    expect(result.summary).toMatchObject({ importedRows: 1 });
+    const taskArg = firstMockArg<{
+      data: { referenceCode: string; teamId: string }[];
+    }>(prisma.task.createManyAndReturn);
+    expect(taskArg.data[0]).toMatchObject({
+      referenceCode: 'TASK-001',
+      teamId: 'team-a',
+    });
+    const activityArg = firstMockArg<{
+      data: { metadata: Record<string, unknown> };
+    }>(prisma.activityLog.create);
+    expect(activityArg.data.metadata).toEqual({
+      mappingProfile: 'HISTORICAL_TASK_LEGACY_V1',
+      sourceRows: 1,
+      importedRows: 1,
+      alreadyPresentRows: 0,
+      crossTeamRows: 1,
+    });
+  });
+
+  it('rejects a membership change discovered inside the transaction', async () => {
+    const { service, prisma } = createService(
+      historicalImportMocks({
+        previewTeamId: 'team-a',
+        transactionTeamId: 'team-b',
+      }),
+    );
+
+    const error = await captureRejection(
+      service.importHistoricalTasks(viewer(), historicalWorkbook()),
+    );
+
+    expectAppException(error, 409, 'IMPORT_EXECUTION_BLOCKED');
+
+    expect(prisma.task.createManyAndReturn).not.toHaveBeenCalled();
+    expect(prisma.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  it('counts cross-Team rows from the transaction state, not the preview', async () => {
+    const { service, prisma } = createService(
+      historicalImportMocks({
+        previewTeamId: 'team-a',
+        transactionTeamId: 'team-b',
+      }),
+    );
+
+    const result = await service.importHistoricalTasks(
+      viewer(),
+      historicalWorkbook(),
+      { acknowledgeCrossTeamHistory: true },
+    );
+
+    expect(result.summary).toMatchObject({ importedRows: 1 });
+    const activityArg = firstMockArg<{
+      data: { metadata: Record<string, unknown> };
+    }>(prisma.activityLog.create);
+    expect(activityArg.data.metadata.crossTeamRows).toBe(1);
+  });
+
+  it('writes only allowlisted audit metadata', async () => {
+    const { service, prisma } = createService(
+      historicalImportMocks({ previewTeamId: 'team-b' }),
+    );
+
+    await service.importHistoricalTasks(viewer(), historicalWorkbook(), {
+      acknowledgeCrossTeamHistory: true,
+    });
+
+    const activityArg = firstMockArg<{
+      data: { action: string; metadata: Record<string, unknown> };
+    }>(prisma.activityLog.create);
+    expect(activityArg.data.action).toBe('HISTORICAL_TASKS_IMPORTED');
+    expect(Object.keys(activityArg.data.metadata).sort()).toEqual([
+      'alreadyPresentRows',
+      'crossTeamRows',
+      'importedRows',
+      'mappingProfile',
+      'sourceRows',
+    ]);
+    expect(JSON.stringify(activityArg.data.metadata)).not.toContain('EMP-001');
+    expect(JSON.stringify(activityArg.data.metadata)).not.toContain(
+      'admin@example.com',
+    );
+  });
+});
+
+describe('ImportHistoricalTasksDto acknowledgement parsing', () => {
+  it.each([
+    ['true', true],
+    ['false', false],
+    [true, true],
+    [false, false],
+  ])('accepts %p as %p', (input, expected) => {
+    const dto = plainToInstance(ImportHistoricalTasksDto, {
+      acknowledgeCrossTeamHistory: input,
+    });
+
+    expect(validateSync(dto)).toHaveLength(0);
+    expect(dto.acknowledgeCrossTeamHistory).toBe(expected);
+  });
+
+  it('treats a missing acknowledgement as absent', () => {
+    const dto = plainToInstance(ImportHistoricalTasksDto, {});
+
+    expect(validateSync(dto)).toHaveLength(0);
+    expect(dto.acknowledgeCrossTeamHistory).toBeUndefined();
+  });
+
+  it('treats an empty acknowledgement as absent', () => {
+    const dto = plainToInstance(ImportHistoricalTasksDto, {
+      acknowledgeCrossTeamHistory: '',
+    });
+
+    expect(validateSync(dto)).toHaveLength(0);
+    expect(dto.acknowledgeCrossTeamHistory).toBeUndefined();
+  });
+
+  it.each([['yes'], ['1'], ['TRUE'], ['on'], [1]])(
+    'rejects the malformed value %p',
+    (input) => {
+      const dto = plainToInstance(ImportHistoricalTasksDto, {
+        acknowledgeCrossTeamHistory: input,
+      });
+
+      expect(validateSync(dto).length).toBeGreaterThan(0);
+    },
+  );
 });

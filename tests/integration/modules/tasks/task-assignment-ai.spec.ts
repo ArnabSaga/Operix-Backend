@@ -5,7 +5,9 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import {
+  TaskCompletionMode,
   TaskPriority,
+  TaskScope,
   TaskStatus,
   UserRole,
   UserStatus,
@@ -15,6 +17,7 @@ import { configureApplication } from '../../../../src/app.setup';
 import { PrismaService } from '../../../../src/database/prisma.service';
 import { createOperixSeedAuth } from '../../../../src/modules/auth/auth.factory';
 import type { TaskAssignmentAiResponse } from '../../../../src/modules/task/task-assignment-ai.interface';
+import { TASK_ERROR_CODE } from '../../../../src/modules/task/task.constant';
 import { AI_PROVIDER } from '../../../../src/shared/ai/ai.constant';
 import type {
   AiGenerationRequest,
@@ -29,6 +32,18 @@ const emails = {
   owner: `assignment-ai-owner-${runId}@operix.test`,
   otherAdmin: `assignment-ai-other-admin-${runId}@operix.test`,
   member: `assignment-ai-member-${runId}@operix.test`,
+  memberB: `assignment-ai-member-b-${runId}@operix.test`,
+  superAdmin: `assignment-ai-chief-${runId}@operix.test`,
+};
+// Seeded display names. The seed creates users as `Assignment AI <key> <runId>`.
+const memberNames = {
+  a: `Assignment AI member ${runId}`,
+  b: `Assignment AI memberB ${runId}`,
+};
+const teamNames = {
+  a: `Assignment AI Team A ${runId}`,
+  b: `Assignment AI Team B ${runId}`,
+  c: `Assignment AI Team C ${runId}`,
 };
 
 const providerResponse = JSON.stringify({
@@ -54,7 +69,11 @@ describe('Task assignment AI recommendation integration', () => {
   let ownerCookie = '';
   let otherAdminCookie = '';
   let memberCookie = '';
-  let taskPublicId = '';
+  let superAdminCookie = '';
+  let memberBId = '';
+  let teamAId = '';
+  let teamBId = '';
+  const taskPublicIds = { a: '', b: '', c: '', g: '' };
   const userIds: string[] = [];
   const teamIds: string[] = [];
   const taskIds: string[] = [];
@@ -93,7 +112,9 @@ describe('Task assignment AI recommendation integration', () => {
     const ownerId = userIdFor(users, emails.owner);
     const otherAdminId = userIdFor(users, emails.otherAdmin);
     const memberId = userIdFor(users, emails.member);
-    userIds.push(ownerId, otherAdminId, memberId);
+    memberBId = userIdFor(users, emails.memberB);
+    const superAdminId = userIdFor(users, emails.superAdmin);
+    userIds.push(ownerId, otherAdminId, memberId, memberBId, superAdminId);
 
     await prisma.$transaction([
       prisma.user.update({
@@ -108,26 +129,90 @@ describe('Task assignment AI recommendation integration', () => {
         where: { id: memberId },
         data: { role: UserRole.MEMBER, status: UserStatus.ACTIVE },
       }),
+      prisma.user.update({
+        where: { id: memberBId },
+        data: { role: UserRole.MEMBER, status: UserStatus.ACTIVE },
+      }),
+      prisma.user.update({
+        where: { id: superAdminId },
+        data: { role: UserRole.SUPER_ADMIN, status: UserStatus.ACTIVE },
+      }),
     ]);
 
-    const team = await prisma.team.create({
-      data: { name: `Assignment AI Team ${runId}`, adminId: ownerId },
+    // `owner` administers three Teams, so a Task bound to the second or third
+    // Team proves the candidate pool follows the Task Team rather than the
+    // viewer's whole Team scope.
+    const teamA = await prisma.team.create({
+      data: { name: teamNames.a, adminId: ownerId },
     });
-    teamIds.push(team.id);
-    await prisma.teamMember.create({ data: { teamId: team.id, memberId } });
-    const task = await prisma.task.create({
-      data: {
-        referenceCode: `ASSIGN-AI-${runId}`,
-        title: 'Verify assignment recommendation integration',
-        priority: TaskPriority.HIGH,
-        status: TaskStatus.PENDING,
-        teamId: team.id,
-        createdById: ownerId,
-      },
-      select: { id: true, publicId: true },
+    const teamB = await prisma.team.create({
+      data: { name: teamNames.b, adminId: ownerId },
     });
-    taskIds.push(task.id);
-    taskPublicId = task.publicId;
+    const teamC = await prisma.team.create({
+      data: { name: teamNames.c, adminId: ownerId },
+    });
+    teamAId = teamA.id;
+    teamBId = teamB.id;
+    teamIds.push(teamA.id, teamB.id, teamC.id);
+    await prisma.teamMember.createMany({
+      data: [
+        { teamId: teamA.id, memberId },
+        { teamId: teamB.id, memberId: memberBId },
+      ],
+    });
+
+    const [taskA, taskB, taskC, taskG] = await Promise.all([
+      prisma.task.create({
+        data: {
+          referenceCode: `ASSIGN-AI-A-${runId}`,
+          title: 'Verify Team A assignment recommendation',
+          priority: TaskPriority.HIGH,
+          status: TaskStatus.PENDING,
+          teamId: teamA.id,
+          createdById: ownerId,
+        },
+        select: { id: true, publicId: true },
+      }),
+      prisma.task.create({
+        data: {
+          referenceCode: `ASSIGN-AI-B-${runId}`,
+          title: 'Verify Team B assignment recommendation',
+          priority: TaskPriority.HIGH,
+          status: TaskStatus.PENDING,
+          teamId: teamB.id,
+          createdById: ownerId,
+        },
+        select: { id: true, publicId: true },
+      }),
+      prisma.task.create({
+        data: {
+          referenceCode: `ASSIGN-AI-C-${runId}`,
+          title: 'Verify empty Team assignment recommendation',
+          priority: TaskPriority.HIGH,
+          status: TaskStatus.PENDING,
+          teamId: teamC.id,
+          createdById: ownerId,
+        },
+        select: { id: true, publicId: true },
+      }),
+      prisma.task.create({
+        data: {
+          referenceCode: `ASSIGN-AI-G-${runId}`,
+          title: 'Verify Teamless assignment recommendation',
+          priority: TaskPriority.HIGH,
+          status: TaskStatus.PENDING,
+          scope: TaskScope.GLOBAL,
+          completionMode: TaskCompletionMode.DIRECT,
+          createdById: superAdminId,
+        },
+        select: { id: true, publicId: true },
+      }),
+    ]);
+    taskIds.push(...[taskA, taskB, taskC, taskG].map((task) => task.id));
+    taskPublicIds.a = taskA.publicId;
+    taskPublicIds.b = taskB.publicId;
+    taskPublicIds.c = taskC.publicId;
+    taskPublicIds.g = taskG.publicId;
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(AI_PROVIDER)
@@ -143,6 +228,7 @@ describe('Task assignment AI recommendation integration', () => {
     ownerCookie = await signIn(emails.owner);
     otherAdminCookie = await signIn(emails.otherAdmin);
     memberCookie = await signIn(emails.member);
+    superAdminCookie = await signIn(emails.superAdmin);
   }, 60_000);
 
   afterAll(async () => {
@@ -168,24 +254,33 @@ describe('Task assignment AI recommendation integration', () => {
     await prisma.onModuleDestroy();
   }, 60_000);
 
-  it('returns safe recommendations to the owner without mutating assignment state', async () => {
+  it('recommends only Team A Members to the Admin of Team A for a Team A Task', async () => {
     const before = await prismaOrThrow().taskAssignment.count({
       where: { taskId: { in: taskIds } },
     });
-    const response = await postAs(ownerCookie, '198.51.100.81').expect(201);
+    const response = await postTaskAs(
+      ownerCookie,
+      taskPublicIds.a,
+      '198.51.100.81',
+    ).expect(201);
     const body = response.body as TaskAssignmentAiResponse;
 
     expect(body).toMatchObject({
-      taskId: taskPublicId,
+      taskId: taskPublicIds.a,
       decision: 'RECOMMEND',
       recommendations: [
         {
           rank: 1,
-          member: { name: `Assignment AI member ${runId}` },
+          member: { name: memberNames.a, teamName: teamNames.a },
           metrics: { activeTasks: 0, overdueTasks: 0 },
         },
       ],
-      meta: { provider: 'gemini', model: 'integration-fake-model' },
+      meta: {
+        provider: 'gemini',
+        model: 'integration-fake-model',
+        eligibleCandidates: 1,
+        consideredCandidates: 1,
+      },
     });
     expect(JSON.stringify(body)).not.toContain('responsibleUserId');
     expect(
@@ -195,10 +290,104 @@ describe('Task assignment AI recommendation integration', () => {
     ).toBe(before);
   });
 
+  it('recommends only Team B Members to the same Admin for a Team B Task', async () => {
+    const response = await postTaskAs(
+      ownerCookie,
+      taskPublicIds.b,
+      '198.51.100.82',
+    ).expect(201);
+    const body = response.body as TaskAssignmentAiResponse;
+
+    expect(body.meta.eligibleCandidates).toBe(1);
+    expect(body.meta.consideredCandidates).toBe(1);
+    expect(body.recommendations[0]).toMatchObject({
+      rank: 1,
+      member: { name: memberNames.b, teamName: teamNames.b },
+    });
+  });
+
+  it('never widens a Super Admin to every active Member for a Team Task', async () => {
+    const response = await postTaskAs(
+      superAdminCookie,
+      taskPublicIds.a,
+      '198.51.100.83',
+    ).expect(201);
+    const body = response.body as TaskAssignmentAiResponse;
+
+    expect(body.meta.eligibleCandidates).toBe(1);
+    expect(body.recommendations[0]?.member).toMatchObject({
+      name: memberNames.a,
+      teamName: teamNames.a,
+    });
+  });
+
+  it('keeps the approved candidate pool for a Teamless Task', async () => {
+    const response = await postTaskAs(
+      superAdminCookie,
+      taskPublicIds.g,
+      '198.51.100.84',
+    ).expect(201);
+    const body = response.body as TaskAssignmentAiResponse;
+
+    expect(body.meta.eligibleCandidates).toBe(2);
+    expect([teamNames.a, teamNames.b]).toContain(
+      body.recommendations[0]?.member.teamName,
+    );
+  });
+
+  it('excludes a Member transferred out of the Task Team', async () => {
+    await prismaOrThrow().teamMember.update({
+      where: { memberId: memberBId },
+      data: { teamId: teamAId },
+    });
+    const inside = await postTaskAs(
+      superAdminCookie,
+      taskPublicIds.a,
+      '198.51.100.85',
+    ).expect(201);
+    expect(
+      (inside.body as TaskAssignmentAiResponse).meta.eligibleCandidates,
+    ).toBe(2);
+
+    await prismaOrThrow().teamMember.update({
+      where: { memberId: memberBId },
+      data: { teamId: teamBId },
+    });
+    const outside = await postTaskAs(
+      superAdminCookie,
+      taskPublicIds.a,
+      '198.51.100.86',
+    ).expect(201);
+    const afterTransfer = outside.body as TaskAssignmentAiResponse;
+
+    expect(afterTransfer.meta.eligibleCandidates).toBe(1);
+    expect(afterTransfer.recommendations[0]?.member.name).toBe(memberNames.a);
+  });
+
+  it('refuses a Team Task without an eligible Member before provider work', async () => {
+    const callsBefore = generate.mock.calls.length;
+    const response = await postTaskAs(
+      ownerCookie,
+      taskPublicIds.c,
+      '198.51.100.87',
+    ).expect(409);
+
+    expect(response.body).toMatchObject({
+      code: TASK_ERROR_CODE.TASK_ASSIGNMENT_RECOMMENDATIONS_UNAVAILABLE,
+    });
+    expect(generate).toHaveBeenCalledTimes(callsBefore);
+  });
+
   it('rejects a non-owner Admin and Member before provider work', async () => {
     const callsBefore = generate.mock.calls.length;
-    await postAs(otherAdminCookie, '198.51.100.82').expect(403);
-    await postAs(memberCookie, '198.51.100.83').expect(403);
+    // Stage A3: a Task outside the Admin's current Team scope is masked as a
+    // missing Task, while the wrong role still fails the route guard with 403.
+    await postTaskAs(otherAdminCookie, taskPublicIds.a, '198.51.100.88').expect(
+      404,
+    );
+    await postTaskAs(memberCookie, taskPublicIds.a, '198.51.100.89').expect(
+      403,
+    );
     expect(generate).toHaveBeenCalledTimes(callsBefore);
   });
 
@@ -217,9 +406,9 @@ describe('Task assignment AI recommendation integration', () => {
     return cookie;
   }
 
-  function postAs(cookie: string, address: string) {
+  function postTaskAs(cookie: string, taskId: string, address: string) {
     return request(getApp().getHttpServer())
-      .post(`/api/v1/tasks/${taskPublicId}/ai-assignment-recommendations`)
+      .post(`/api/v1/tasks/${taskId}/ai-assignment-recommendations`)
       .set('Cookie', cookie)
       .set('X-Forwarded-For', address);
   }

@@ -4,6 +4,7 @@ import { UserRole } from '../../../../generated/prisma/enums.js';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { writeActivity } from '../../../shared/activity/activity-write.js';
 import type { OperixViewer } from '../../../shared/auth/viewer.interface.js';
+import { runSerializableTransaction } from '../../../shared/database/serializable-transaction.js';
 import { APP_ERROR_CODE } from '../../../shared/errors/app-error-code.constant.js';
 import { AppException } from '../../../shared/errors/app.exception.js';
 import { MailService } from '../../../shared/mail/mail.service.js';
@@ -11,7 +12,6 @@ import {
   createPaginationMeta,
   normalizePagination,
 } from '../../../shared/pagination/pagination.helper.js';
-import type { PaginationInput } from '../../../shared/pagination/pagination.interface.js';
 import { TeamService } from '../../team/team.service.js';
 import { AccountProvisioningService } from '../account-provisioning.service.js';
 import {
@@ -24,8 +24,13 @@ import type {
 } from '../user-management.interface.js';
 import { memberSelect } from './member.select.js';
 import { mapSafeUser } from '../user-management.mapper.js';
-import { buildMemberScopeWhere } from './member-scope.policy.js';
+import {
+  buildManagedMemberWhere,
+  buildMemberListWhere,
+  buildMemberScopeWhere,
+} from './member-scope.policy.js';
 import type { CreateMemberDto } from './dto/create-member.dto.js';
+import type { ListMembersQueryDto } from './dto/list-members-query.dto.js';
 import type { TransferMemberDto } from './dto/transfer-member.dto.js';
 import type { UpdateMemberDto } from './dto/update-member.dto.js';
 import type { UpdateMemberStatusDto } from './dto/update-member-status.dto.js';
@@ -90,10 +95,10 @@ export class MemberService {
 
   async listMembers(
     viewer: OperixViewer,
-    pagination: PaginationInput,
+    query: ListMembersQueryDto,
   ): Promise<PaginatedResponse<SafeUserResponse>> {
-    const normalized = normalizePagination(pagination);
-    const where = buildMemberScopeWhere(viewer);
+    const normalized = normalizePagination(query);
+    const where = buildMemberListWhere(viewer, query.teamId);
 
     const [data, total] = await Promise.all([
       this.prisma.user.findMany({
@@ -148,33 +153,43 @@ export class MemberService {
       );
     }
 
-    const memberRecord = await this.prisma.user.findFirst({
-      where: { publicId: memberId, ...buildMemberScopeWhere(viewer) },
-      select: memberSelect,
-    });
-    if (!memberRecord) throw this.memberNotFound();
-    const member = mapSafeUser(memberRecord);
-    const data =
-      viewer.role === UserRole.SUPER_ADMIN
-        ? {
-            name: dto.name,
-            employeeId: dto.employeeId,
-            designation: dto.designation,
-          }
-        : {
-            name: dto.name,
-            designation: dto.designation,
-          };
-    const updateData = Object.fromEntries(
-      Object.entries(data).filter(([, value]) => value !== undefined),
-    ) as Pick<UpdateMemberDto, 'name' | 'employeeId' | 'designation'>;
-
-    if (Object.keys(updateData).length === 0 || isNoOp(member, updateData)) {
-      return member;
-    }
-
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      return await runSerializableTransaction(this.prisma, async (tx) => {
+        // Authorization is resolved *inside* the transaction against the live
+        // Team administration relationship, never against the viewer's
+        // request-start Team snapshot. A Team reassignment or a Member transfer
+        // that committed before this read therefore yields MEMBER_NOT_FOUND
+        // instead of an authorized-looking write, and serializable isolation
+        // keeps the read, the write and the Activity row in one serial order.
+        const memberRecord = await tx.user.findFirst({
+          where: { publicId: memberId, ...buildManagedMemberWhere(viewer) },
+          select: memberSelect,
+        });
+        if (!memberRecord) throw this.memberNotFound();
+
+        const member = mapSafeUser(memberRecord);
+        const data =
+          viewer.role === UserRole.SUPER_ADMIN
+            ? {
+                name: dto.name,
+                employeeId: dto.employeeId,
+                designation: dto.designation,
+              }
+            : {
+                name: dto.name,
+                designation: dto.designation,
+              };
+        const updateData = Object.fromEntries(
+          Object.entries(data).filter(([, value]) => value !== undefined),
+        ) as Pick<UpdateMemberDto, 'name' | 'employeeId' | 'designation'>;
+
+        if (
+          Object.keys(updateData).length === 0 ||
+          isNoOp(member, updateData)
+        ) {
+          return member;
+        }
+
         const updated = await tx.user.update({
           where: { id: memberRecord.id },
           data: updateData,

@@ -3,6 +3,7 @@ import type { PrismaService } from '../../../src/database/prisma.service';
 import { ReviewService } from '../../../src/modules/submission/review.service';
 import {
   assertReviewAuthority,
+  hasReviewAuthority,
   resolveReviewableSubmission,
 } from '../../../src/modules/submission/submission-review.policy';
 import type { SubmissionReviewClient } from '../../../src/modules/submission/submission-review.policy';
@@ -23,14 +24,18 @@ const jestApi: typeof jest = import.meta.jest as unknown as typeof jest;
 
 const fixedDate = new Date('2026-08-21T10:00:00.000Z');
 
-function createViewer(role: UserRole = UserRole.ADMIN): OperixViewer {
+function createViewer(
+  role: UserRole = UserRole.ADMIN,
+  userId?: string,
+): OperixViewer {
   return {
     userId:
-      role === UserRole.ADMIN
+      userId ??
+      (role === UserRole.ADMIN
         ? 'admin-a'
         : role === UserRole.MEMBER
           ? 'member-a'
-          : 'chief-a',
+          : 'chief-a'),
     role,
     status: UserStatus.ACTIVE,
     scope:
@@ -46,11 +51,14 @@ interface SubmissionOverrides {
   status?: TaskStatus;
   completionMode?: TaskCompletionMode;
   teamAdminId?: string | null;
+  teamId?: string | null;
   reviewerUserId?: string | null;
   version?: number;
 }
 
 function createSubmission(overrides: SubmissionOverrides = {}) {
+  const teamless = overrides.teamAdminId === null;
+
   return {
     id: 'submission-internal-a',
     publicId: 'submission-a',
@@ -70,14 +78,17 @@ function createSubmission(overrides: SubmissionOverrides = {}) {
       dueAt: null,
       completionMode:
         overrides.completionMode ?? TaskCompletionMode.REVIEW_REQUIRED,
+      teamId:
+        overrides.teamId === undefined
+          ? teamless
+            ? null
+            : 'team-internal-a'
+          : overrides.teamId,
       reviewerUserId:
         overrides.reviewerUserId === undefined
           ? 'admin-a'
           : overrides.reviewerUserId,
-      team:
-        overrides.teamAdminId === null
-          ? null
-          : { adminId: overrides.teamAdminId ?? 'admin-a' },
+      team: teamless ? null : { adminId: overrides.teamAdminId ?? 'admin-a' },
     },
   };
 }
@@ -195,9 +206,25 @@ const deniedScenarios: Scenario[] = [
     expected: NOT_FOUND,
   },
   {
-    name: 'another explicit reviewer',
+    name: 'former Team Admin who is still the stored reviewer',
     viewer: createViewer(),
-    input: { submission: createSubmission({ reviewerUserId: 'admin-b' }) },
+    input: {
+      submission: createSubmission({
+        reviewerUserId: 'admin-a',
+        teamAdminId: 'admin-b',
+      }),
+    },
+    expected: NOT_FOUND,
+  },
+  {
+    name: 'Teamless Task whose named reviewer is another Admin',
+    viewer: createViewer(),
+    input: {
+      submission: createSubmission({
+        teamAdminId: null,
+        reviewerUserId: 'admin-b',
+      }),
+    },
     expected: NOT_FOUND,
   },
   {
@@ -211,9 +238,14 @@ const deniedScenarios: Scenario[] = [
     expected: NOT_ALLOWED,
   },
   {
-    name: 'Task without an explicit reviewer',
+    name: 'Teamless Task without an explicit reviewer',
     viewer: createViewer(),
-    input: { submission: createSubmission({ reviewerUserId: null }) },
+    input: {
+      submission: createSubmission({
+        teamAdminId: null,
+        reviewerUserId: null,
+      }),
+    },
     expected: NOT_ALLOWED,
   },
   {
@@ -319,6 +351,71 @@ describe('resolveReviewableSubmission', () => {
       expect(mutationError).toEqual(readOnlyError);
     },
   );
+});
+
+describe('hasReviewAuthority', () => {
+  it('follows the current Team administration for a Team bound Task', () => {
+    const task = createSubmission().task;
+
+    expect(hasReviewAuthority(createViewer(), task)).toBe(true);
+
+    const transferred = {
+      ...task,
+      reviewerUserId: 'admin-a',
+      team: { adminId: 'admin-b' },
+    };
+    expect(hasReviewAuthority(createViewer(), transferred)).toBe(false);
+    expect(
+      hasReviewAuthority(createViewer(UserRole.ADMIN, 'admin-b'), transferred),
+    ).toBe(true);
+
+    // The Team Admin owns review even when no reviewer attribution was stored.
+    expect(
+      hasReviewAuthority(createViewer(), { ...task, reviewerUserId: null }),
+    ).toBe(true);
+  });
+
+  it('keeps the named reviewer rule for a Teamless Task', () => {
+    const teamless = createSubmission({ teamAdminId: null }).task;
+
+    expect(hasReviewAuthority(createViewer(), teamless)).toBe(true);
+    expect(
+      hasReviewAuthority(createViewer(UserRole.ADMIN, 'admin-b'), teamless),
+    ).toBe(false);
+    expect(
+      hasReviewAuthority(createViewer(UserRole.SUPER_ADMIN), teamless),
+    ).toBe(false);
+    expect(
+      hasReviewAuthority(createViewer(UserRole.SUPER_ADMIN), {
+        ...teamless,
+        reviewerUserId: 'chief-a',
+      }),
+    ).toBe(true);
+  });
+
+  it('does not widen Super Admin authority over a Team bound Task', () => {
+    expect(
+      hasReviewAuthority(
+        createViewer(UserRole.SUPER_ADMIN),
+        createSubmission().task,
+      ),
+    ).toBe(false);
+  });
+
+  it('never authorizes a Member', () => {
+    expect(
+      hasReviewAuthority(
+        createViewer(UserRole.MEMBER),
+        createSubmission().task,
+      ),
+    ).toBe(false);
+    expect(
+      hasReviewAuthority(
+        createViewer(UserRole.MEMBER),
+        createSubmission({ teamAdminId: null }).task,
+      ),
+    ).toBe(false);
+  });
 });
 
 describe('unauthorized callers', () => {

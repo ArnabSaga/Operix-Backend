@@ -51,6 +51,11 @@ import { mapTaskResponse } from './task.mapper.js';
 import { buildTaskListWhere, getTaskOrderBy } from './task-query.js';
 import { buildTaskScopeWhere } from './policies/task-scope.policy.js';
 import { resolveAssignableTask } from './policies/task-assignment.policy.js';
+import {
+  hasTaskMutationAuthority,
+  taskMutationAuthoritySelect,
+} from './policies/task-mutation-authority.policy.js';
+import type { TaskMutationAuthoritySource } from './policies/task-mutation-authority.policy.js';
 import { generateTaskReferenceCode } from './task-reference.js';
 import { TaskRecurrenceService } from './task-recurrence.service.js';
 import { TaskDistributionService } from './task-distribution.service.js';
@@ -115,6 +120,7 @@ export class TaskService {
               tx,
               dto.responsibleUserId,
               completionMode,
+              teamId,
             )
           : null;
         const reviewerUserId =
@@ -383,10 +389,10 @@ export class TaskService {
       this.prisma,
       async (tx) => {
         const task = await tx.task.findFirst({
-          where: { publicId: taskId },
+          where: { AND: [{ publicId: taskId }, buildTaskScopeWhere(viewer)] },
           select: {
+            ...taskMutationAuthoritySelect,
             id: true,
-            createdById: true,
             status: true,
             startedAt: true,
             dueAt: true,
@@ -541,6 +547,7 @@ export class TaskService {
             tx,
             dto.responsibleUserId,
             task.completionMode,
+            task.teamId,
           );
           const current = await this.findCurrentAssignment(tx, task.id);
           if (current?.responsibleUserId === responsible.id) {
@@ -613,21 +620,18 @@ export class TaskService {
   ): Promise<SafeTaskResponse> {
     return runSerializableTransaction(this.prisma, async (tx) => {
       const task = await tx.task.findFirst({
-        where: { publicId: taskId },
+        where: { AND: [{ publicId: taskId }, buildTaskScopeWhere(viewer)] },
         select: {
+          ...taskMutationAuthoritySelect,
           id: true,
           status: true,
           scope: true,
-          createdById: true,
           recurrenceId: true,
           allowSelfClaim: true,
         },
       });
       if (!task) throw this.taskNotFound();
-      if (
-        viewer.role !== UserRole.SUPER_ADMIN &&
-        task.createdById !== viewer.userId
-      ) {
+      if (!hasTaskMutationAuthority(viewer, task)) {
         throw this.forbidden();
       }
       if (task.recurrenceId) {
@@ -714,6 +718,7 @@ export class TaskService {
               status: true,
               allowSelfClaim: true,
               recurrenceId: true,
+              teamId: true,
               createdById: true,
             },
           });
@@ -748,6 +753,9 @@ export class TaskService {
               id: viewer.userId,
               role: UserRole.MEMBER,
               status: UserStatus.ACTIVE,
+              ...(task.teamId
+                ? { teamMembership: { teamId: task.teamId } }
+                : {}),
             },
             select: { id: true, name: true, email: true },
           });
@@ -1144,19 +1152,24 @@ export class TaskService {
     return category.id;
   }
 
+  /**
+   * Task definition mutation authority.
+   *
+   * A Team bound Task belongs to the Admin who currently administers its Team,
+   * so a former Team Admin loses the right immediately and a newly appointed
+   * Team Admin gains it. Historical `createdById` never grants it. A Teamless
+   * Task keeps the creator rule. The caller resolves the row through the viewer
+   * read scope first, so an out-of-scope Task is a masked not-found.
+   */
   private assertCanEditTaskDefinition(
     viewer: OperixViewer,
-    task: {
-      createdById: string;
+    task: TaskMutationAuthoritySource & {
       status: TaskStatus;
       startedAt: Date | null;
       distribution: { status: TaskDistributionStatus } | null;
     },
   ): void {
-    const hasAuthority =
-      viewer.role === UserRole.SUPER_ADMIN ||
-      (viewer.role === UserRole.ADMIN && task.createdById === viewer.userId);
-    if (!hasAuthority) throw this.forbidden();
+    if (!hasTaskMutationAuthority(viewer, task)) throw this.forbidden();
 
     const lifecycleEditable =
       task.status === TaskStatus.PENDING ||
@@ -1250,14 +1263,17 @@ export class TaskService {
     tx: PrismaTransactionClient,
     publicId: string,
     completionMode: TaskCompletionMode,
+    teamId: string | null,
   ) {
     const user = await tx.user.findFirst({
       where: {
         publicId,
         status: UserStatus.ACTIVE,
-        ...(completionMode === TaskCompletionMode.REVIEW_REQUIRED
-          ? { role: UserRole.MEMBER }
-          : {}),
+        ...(teamId
+          ? { role: UserRole.MEMBER, teamMembership: { teamId } }
+          : completionMode === TaskCompletionMode.REVIEW_REQUIRED
+            ? { role: UserRole.MEMBER }
+            : {}),
       },
       select: { id: true, name: true, email: true },
     });

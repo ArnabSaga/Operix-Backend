@@ -5,6 +5,7 @@ import {
   UserRole,
 } from '../../../../generated/prisma/enums.js';
 import type { OperixViewer } from '../../../shared/auth/viewer.interface.js';
+import { resolveTaskMutationAuthority } from './task-mutation-authority.policy.js';
 
 export type TaskAttachmentMutationDecision =
   | { allowed: true; authority: TaskAttachmentMutationAuthority }
@@ -21,7 +22,9 @@ export type TaskAttachmentMutationAuthority =
 
 interface TaskAttachmentAuthoritySource {
   scope: TaskScope;
+  teamId: string | null;
   createdById: string;
+  team: { adminId: string } | null;
   responsibleUserId: string | null;
 }
 
@@ -40,7 +43,15 @@ export function resolveTaskAttachmentMutationAuthority(
     return TASK_ATTACHMENT_AUTHORITY.SUPER_ADMIN;
   }
 
-  if (viewer.role === UserRole.ADMIN && task.createdById === viewer.userId) {
+  // Administrative authority follows the current Team administration
+  // relationship for a Team bound Task (the constant keeps its historical
+  // `OWNER_ADMIN` name and now means "current Team Admin"), and the unchanged
+  // creator rule for a Teamless Task. A historical creator never qualifies for
+  // a Team bound Task, so a former Team Admin loses this authority immediately.
+  if (
+    viewer.role === UserRole.ADMIN &&
+    resolveTaskMutationAuthority(viewer, task) !== null
+  ) {
     return TASK_ATTACHMENT_AUTHORITY.OWNER_ADMIN;
   }
 

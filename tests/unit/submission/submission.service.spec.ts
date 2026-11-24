@@ -72,6 +72,15 @@ function createKnownRequestError(code: string): Error {
   });
 }
 
+function newSubmissionService(tx: Record<string, unknown>): SubmissionService {
+  const prisma = {
+    $transaction: jestApi.fn(
+      (callback: (transaction: typeof tx) => Promise<unknown>) => callback(tx),
+    ),
+  };
+  return new SubmissionService(prisma as unknown as PrismaService);
+}
+
 function expectAppException(
   error: unknown,
   input: {
@@ -98,7 +107,7 @@ describe('submission scope policy', () => {
     expect(buildSubmissionScopeWhere(createViewer(UserRole.ADMIN))).toEqual({
       OR: [
         { submittedById: 'admin-a' },
-        { task: { reviewerUserId: 'admin-a' } },
+        { task: { teamId: null, reviewerUserId: 'admin-a' } },
         { task: { teamId: { in: ['team-a'] } } },
       ],
     });
@@ -118,8 +127,10 @@ describe('SubmissionService', () => {
           status: TaskStatus.IN_PROGRESS,
           completionMode: 'REVIEW_REQUIRED',
           reviewerUserId: 'admin-a',
+          teamId: 'team-a',
           team: {
             adminId: 'admin-a',
+            admin: { role: 'ADMIN', status: 'ACTIVE' },
           },
         }),
         update: jestApi.fn().mockResolvedValue({ id: 'task-a' }),
@@ -221,7 +232,7 @@ describe('SubmissionService', () => {
     });
   });
 
-  it('lets the current Responsible Admin submit an upward-review Task to its Super Admin reviewer', async () => {
+  it('lets the current Responsible Admin submit a Teamless upward-review Task to its Super Admin reviewer', async () => {
     const submission = createSubmission({
       submittedById: 'admin-a',
     });
@@ -231,6 +242,8 @@ describe('SubmissionService', () => {
           id: 'task-a',
           status: TaskStatus.IN_PROGRESS,
           completionMode: 'REVIEW_REQUIRED',
+          teamId: null,
+          team: null,
           reviewerUserId: 'chief-a',
         }),
         update: jestApi.fn().mockResolvedValue({ id: 'task-a' }),
@@ -294,6 +307,146 @@ describe('SubmissionService', () => {
     });
   });
 
+  it('routes the review notification to the current Team Admin after a transfer', async () => {
+    const submission = createSubmission();
+    const tx = {
+      task: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'task-a',
+          status: TaskStatus.IN_PROGRESS,
+          completionMode: 'REVIEW_REQUIRED',
+          // Historical attribution still names the predecessor.
+          reviewerUserId: 'admin-a',
+          teamId: 'team-a',
+          team: {
+            adminId: 'admin-b',
+            admin: { role: 'ADMIN', status: 'ACTIVE' },
+          },
+        }),
+        update: jestApi.fn().mockResolvedValue({ id: 'task-a' }),
+      },
+      taskSubmission: {
+        findFirst: jestApi.fn().mockResolvedValue(null),
+        create: jestApi.fn().mockResolvedValue(submission),
+      },
+      taskStatusHistory: {
+        create: jestApi.fn().mockResolvedValue({ id: 'history-a' }),
+      },
+      activityLog: {
+        create: jestApi.fn().mockResolvedValue({ id: 'activity-a' }),
+      },
+      notification: {
+        create: jestApi.fn().mockResolvedValue({ id: 'notification-a' }),
+      },
+    };
+    const service = newSubmissionService(tx);
+
+    await expect(
+      service.createSubmission(createViewer(UserRole.MEMBER), 'task-a', {
+        submissionText: 'Completed assigned workload.',
+      }),
+    ).resolves.toEqual(submission);
+
+    expect(tx.notification.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        receiverId: 'admin-b',
+        actorId: 'member-a',
+        targetType: 'SUBMISSION',
+      }) as Record<string, unknown>,
+    });
+  });
+
+  it('preserves a Team submission without notifying when no eligible Team Admin exists', async () => {
+    const submission = createSubmission();
+    const tx = {
+      task: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'task-a',
+          status: TaskStatus.IN_PROGRESS,
+          completionMode: 'REVIEW_REQUIRED',
+          reviewerUserId: 'admin-a',
+          teamId: 'team-a',
+          team: {
+            adminId: 'admin-a',
+            admin: { role: 'ADMIN', status: 'SUSPENDED' },
+          },
+        }),
+        update: jestApi.fn().mockResolvedValue({ id: 'task-a' }),
+      },
+      taskSubmission: {
+        findFirst: jestApi.fn().mockResolvedValue(null),
+        create: jestApi.fn().mockResolvedValue(submission),
+      },
+      taskStatusHistory: {
+        create: jestApi.fn().mockResolvedValue({ id: 'history-a' }),
+      },
+      activityLog: {
+        create: jestApi.fn().mockResolvedValue({ id: 'activity-a' }),
+      },
+      notification: {
+        create: jestApi.fn().mockResolvedValue({ id: 'notification-a' }),
+      },
+    };
+    const service = newSubmissionService(tx);
+
+    await expect(
+      service.createSubmission(createViewer(UserRole.MEMBER), 'task-a', {
+        submissionText: 'Completed assigned workload.',
+      }),
+    ).resolves.toEqual(submission);
+
+    // Never falls back to the historical reviewer.
+    expect(tx.notification.create).not.toHaveBeenCalled();
+    expect(tx.taskStatusHistory.create).toHaveBeenCalled();
+    expect(tx.activityLog.create).toHaveBeenCalled();
+  });
+
+  it('keeps the named-reviewer recipient for a Teamless submission', async () => {
+    const submission = createSubmission({
+      submittedById: 'admin-a',
+    });
+    const tx = {
+      task: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'task-a',
+          status: TaskStatus.IN_PROGRESS,
+          completionMode: 'REVIEW_REQUIRED',
+          teamId: null,
+          team: null,
+          reviewerUserId: 'chief-a',
+        }),
+        update: jestApi.fn().mockResolvedValue({ id: 'task-a' }),
+      },
+      taskSubmission: {
+        findFirst: jestApi.fn().mockResolvedValue(null),
+        create: jestApi.fn().mockResolvedValue(submission),
+      },
+      taskStatusHistory: {
+        create: jestApi.fn().mockResolvedValue({ id: 'history-a' }),
+      },
+      activityLog: {
+        create: jestApi.fn().mockResolvedValue({ id: 'activity-a' }),
+      },
+      notification: {
+        create: jestApi.fn().mockResolvedValue({ id: 'notification-a' }),
+      },
+    };
+    const service = newSubmissionService(tx);
+
+    await expect(
+      service.createSubmission(createViewer(UserRole.ADMIN), 'task-a', {
+        submissionText: 'Upward review report.',
+      }),
+    ).resolves.toEqual(submission);
+
+    expect(tx.notification.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ receiverId: 'chief-a' }) as Record<
+        string,
+        unknown
+      >,
+    });
+  });
+
   it('returns TASK_NOT_FOUND when the current Member cannot access the Task', async () => {
     const tx = {
       task: {
@@ -329,8 +482,10 @@ describe('SubmissionService', () => {
           status: TaskStatus.SUBMITTED,
           completionMode: 'REVIEW_REQUIRED',
           reviewerUserId: 'admin-a',
+          teamId: 'team-a',
           team: {
             adminId: 'admin-a',
+            admin: { role: 'ADMIN', status: 'ACTIVE' },
           },
         }),
       },
@@ -368,8 +523,10 @@ describe('SubmissionService', () => {
           status: TaskStatus.REVISION_REQUIRED,
           completionMode: 'REVIEW_REQUIRED',
           reviewerUserId: 'admin-a',
+          teamId: 'team-a',
           team: {
             adminId: 'admin-a',
+            admin: { role: 'ADMIN', status: 'ACTIVE' },
           },
         }),
         update: jestApi.fn().mockResolvedValue({ id: 'task-a' }),
@@ -467,8 +624,10 @@ describe('SubmissionService', () => {
           status: TaskStatus.REVISION_REQUIRED,
           completionMode: 'REVIEW_REQUIRED',
           reviewerUserId: 'admin-a',
+          teamId: 'team-a',
           team: {
             adminId: 'admin-a',
+            admin: { role: 'ADMIN', status: 'ACTIVE' },
           },
         }),
       },
@@ -505,8 +664,10 @@ describe('SubmissionService', () => {
           status: TaskStatus.IN_PROGRESS,
           completionMode: 'REVIEW_REQUIRED',
           reviewerUserId: 'admin-a',
+          teamId: 'team-a',
           team: {
             adminId: 'admin-a',
+            admin: { role: 'ADMIN', status: 'ACTIVE' },
           },
         }),
       },
@@ -557,7 +718,7 @@ describe('SubmissionService', () => {
           publicId: 'submission-a',
           OR: [
             { submittedById: 'admin-a' },
-            { task: { reviewerUserId: 'admin-a' } },
+            { task: { teamId: null, reviewerUserId: 'admin-a' } },
             { task: { teamId: { in: ['team-a'] } } },
           ],
         },

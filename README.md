@@ -289,6 +289,14 @@ Todos are private PostgreSQL backed checklist items for active `SUPER_ADMIN` and
 | `GET`  | `/exports/dashboard/trends`              | Export Dashboard Trends XLSX            |
 | `GET`  | `/exports/management-reports`            | Export Management Reports XLSX          |
 
+Historical Task import is Super Admin only. Preview reports
+`HISTORICAL_TEAM_MEMBERSHIP_CONFLICT` warnings when an assignee no longer belongs
+to the workbook's Team. The import keeps the source Team and requires
+`acknowledgeCrossTeamHistory=true` on the execution request; without it the
+request fails with `409 IMPORT_EXECUTION_BLOCKED` and writes nothing. See
+`resource/excel/step-17d-contract.md`. There is no Historical Import screen in the
+frontend; the API is the operator interface.
+
 ### Inventory
 
 | Method  | Route                                          | Purpose                          |
@@ -430,6 +438,10 @@ pnpm prisma:generate
 pnpm prisma:migrate
 ```
 
+`pnpm prisma:migrate` is the development command (`prisma migrate dev`). It may
+reset data and must never run against a deployed environment; production uses
+`pnpm prisma:deploy` instead.
+
 Optional initial Super Admin seed:
 
 ```bash
@@ -558,7 +570,8 @@ Operix-Backend/
 | `pnpm format`           | Format source and test files                   |
 | `pnpm prisma:validate`  | Validate Prisma schema                         |
 | `pnpm prisma:generate`  | Generate Prisma client                         |
-| `pnpm prisma:migrate`   | Run development migrations                     |
+| `pnpm prisma:migrate`   | Run development migrations (`migrate dev`)     |
+| `pnpm prisma:deploy`    | Apply migrations safely (`migrate deploy`)     |
 | `pnpm seed:super-admin` | Seed initial Super Admin                       |
 | `pnpm test:unit`        | Run unit tests                                 |
 | `pnpm test:integration` | Run integration tests with `TEST_DATABASE_URL` |
@@ -601,6 +614,112 @@ It requires `AI_ENABLED=true`, `GEMINI_API_KEY`, and `GEMINI_MODEL`, prints no
 key, prompt, or raw provider payload, and covers structured output, the shared
 deadline, provider error classification, and every AI feature's real schema and
 validator. Without `RUN_LIVE_AI_TESTS=true` it skips and exits successfully.
+
+---
+
+## Production Deployment
+
+### Toolchain
+
+| Requirement | Version                                             |
+| ----------- | --------------------------------------------------- |
+| Node.js     | `>=22.12.0` (`engines`)                             |
+| pnpm        | `10.28.0` (`packageManager`)                        |
+| PostgreSQL  | 13 or newer (`gen_random_uuid()`); verified on 18.1 |
+
+The Prisma CLI (`prisma`) is a **devDependency**, so the build/release stage must
+install dev dependencies. The runtime image only needs production dependencies.
+
+### 1. Install dependencies
+
+```bash
+pnpm install --frozen-lockfile
+```
+
+### 2. Generate the Prisma Client
+
+The generated client lives in the Git-ignored `generated/prisma` directory, so a
+clean checkout has none. `pnpm build` runs `prisma generate` itself, and the
+command can also be run explicitly:
+
+```bash
+pnpm prisma:validate
+pnpm prisma:generate
+```
+
+Generation is offline: `prisma.config.ts` only supplies `datasource.url` when
+`DATABASE_URL` is set, so no database connection is opened and nothing is
+written to the database.
+
+### 3. Apply migrations
+
+```bash
+DATABASE_URL=<postgres-url> pnpm prisma:deploy
+```
+
+`prisma:deploy` is `prisma migrate deploy`: forward-only, no reset, no prompt.
+Never use `pnpm prisma:migrate` (`migrate dev`) outside development.
+
+### 4. Build and start
+
+```bash
+pnpm build          # prisma generate + nest build -> dist/
+pnpm start:prod     # node dist/src/main.js
+```
+
+### 5. Required environment variables (names only)
+
+Core: `DATABASE_URL`, `BETTER_AUTH_SECRET` (at least 32 characters),
+`BETTER_AUTH_URL`, `FRONTEND_URL`, `FRONTEND_APP_URL`, `OPERIX_BUSINESS_TIMEZONE`,
+`NODE_ENV=production`, `PORT`.
+
+Secrets (at least 32 characters each): `REGISTRATION_RATE_LIMIT_SECRET`,
+`API_RATE_LIMIT_SECRET`, `CRON_SECRET`.
+
+Optional features: `SWAGGER_ENABLED`, `THROTTLE_TTL_MS`, `THROTTLE_LIMIT`,
+`SMTP_*`, `FILE_STORAGE_ENABLED`, `CLOUDINARY_*`, `AI_ENABLED`, `AI_PROVIDER`,
+`GEMINI_API_KEY`, `GEMINI_MODEL`, `AI_TIMEOUT_MS`.
+
+`.env.example` lists every key with an empty value; it never contains real
+credentials. Never commit a filled `.env`.
+
+### 6. Frontend build-time API configuration
+
+The frontend reads `NEXT_PUBLIC_API_BASE_URL` at **build** time, so it must be set
+in the build environment, not only at runtime:
+
+```bash
+NEXT_PUBLIC_API_BASE_URL=<public-api-origin> pnpm install --frozen-lockfile
+NEXT_PUBLIC_API_BASE_URL=<public-api-origin> pnpm build
+pnpm start
+```
+
+Scope this variable to the build (and to `pnpm dev`/`pnpm start` if needed). Do not
+export it globally in a shell that also runs `pnpm test`: the Vitest suite asserts
+URL construction against its own default and fails when the variable is injected.
+
+### 7. Development-only versus production-only commands
+
+| Development only                                            | Production                              |
+| ----------------------------------------------------------- | --------------------------------------- |
+| `pnpm dev`, `pnpm start:debug`                              | `pnpm start:prod`                       |
+| `pnpm prisma:migrate` (`migrate dev`)                       | `pnpm prisma:deploy` (`migrate deploy`) |
+| `pnpm seed:super-admin` (first setup, or deliberate reseed) | —                                       |
+| `pnpm test:ai:live` (spends provider quota)                 | —                                       |
+
+### 8. Integration database requirements
+
+Integration tests write and delete real rows. They require `TEST_DATABASE_URL`
+pointing at a dedicated, disposable PostgreSQL instance with every migration
+applied (`pnpm prisma:deploy` against that instance). Never point
+`TEST_DATABASE_URL` at a shared, staging or production database.
+
+The process environment must also define the variables listed above
+(`FRONTEND_URL`, `FRONTEND_APP_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`,
+`REGISTRATION_RATE_LIMIT_SECRET`, `API_RATE_LIMIT_SECRET`, `CRON_SECRET`,
+`OPERIX_BUSINESS_TIMEZONE`). Locally that is usually a filled `.env`; CI injects
+the same names. Suites that boot the full application validate them at startup,
+so an empty environment fails before any test runs.
 
 ---
 

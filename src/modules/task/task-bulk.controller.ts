@@ -1,4 +1,4 @@
-import { Body, Controller, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { UserRole } from '../../../generated/prisma/enums.js';
@@ -8,6 +8,7 @@ import { OperixRoleGuard } from '../../shared/auth/operix-role.guard.js';
 import { RequireRoles } from '../../shared/auth/require-roles.decorator.js';
 import { ViewerContextGuard } from '../../shared/auth/viewer-context.guard.js';
 import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
+import { BulkRecipientPreviewQueryDto } from './dto/bulk-recipient-preview-query.dto.js';
 import { CreateBulkTaskDto } from './dto/create-bulk-task.dto.js';
 import { TaskBulkService } from './task-bulk.service.js';
 
@@ -16,6 +17,21 @@ import { TaskBulkService } from './task-bulk.service.js';
 @UseGuards(ViewerContextGuard, AccountStatusGuard, OperixRoleGuard)
 export class TaskBulkController {
   constructor(private readonly taskBulkService: TaskBulkService) {}
+
+  /**
+   * Read-only recipient eligibility preview. Registered before the parameterized
+   * `tasks/:taskId` routes so the static `recipients` segment is never treated
+   * as a Task public id.
+   */
+  @Get('recipients')
+  @RequireRoles(UserRole.SUPER_ADMIN)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  previewRecipients(@Query() query: BulkRecipientPreviewQueryDto) {
+    return this.taskBulkService.previewBulkRecipients(
+      query.scope,
+      query.teamId,
+    );
+  }
 
   @Post()
   @RequireRoles(UserRole.SUPER_ADMIN)
