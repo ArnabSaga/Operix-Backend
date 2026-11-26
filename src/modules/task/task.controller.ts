@@ -2,6 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   Patch,
   Post,
@@ -54,7 +56,7 @@ export class TaskController {
     @CurrentViewer() viewer: OperixViewer,
     @Query() query: ListTaskQueryDto,
   ) {
-    return this.taskService.listTasks(viewer, query);
+    return this.taskService.listTasks(viewer, query, 'ORGANIZATION');
   }
 
   @Get(':taskId/history')
@@ -64,7 +66,12 @@ export class TaskController {
     @Param('taskId', PublicIdPipe) taskId: string,
     @Query() query: PaginationQueryDto,
   ) {
-    return this.taskService.getTaskHistory(viewer, taskId, query);
+    return this.taskService.getTaskHistory(
+      viewer,
+      taskId,
+      query,
+      'ORGANIZATION',
+    );
   }
 
   @Get(':taskId')
@@ -73,7 +80,7 @@ export class TaskController {
     @CurrentViewer() viewer: OperixViewer,
     @Param('taskId', PublicIdPipe) taskId: string,
   ) {
-    return this.taskService.getTask(viewer, taskId);
+    return this.taskService.getTask(viewer, taskId, 'ORGANIZATION');
   }
 
   @Patch(':taskId')
@@ -110,13 +117,24 @@ export class TaskController {
   }
 
   @Post(':taskId/claim')
-  @RequireRoles(UserRole.MEMBER)
+  @RequireRoles(UserRole.ADMIN, UserRole.MEMBER)
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   claimTask(
     @CurrentViewer() viewer: OperixViewer,
     @Param('taskId', PublicIdPipe) taskId: string,
   ) {
     return this.taskService.claimTask(viewer, taskId);
+  }
+
+  @Post(':taskId/release')
+  @HttpCode(HttpStatus.OK)
+  @RequireRoles(UserRole.ADMIN, UserRole.MEMBER, UserRole.SUPER_ADMIN)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  releaseTask(
+    @CurrentViewer() viewer: OperixViewer,
+    @Param('taskId', PublicIdPipe) taskId: string,
+  ) {
+    return this.taskService.releaseTask(viewer, taskId);
   }
 
   @Post(':taskId/start')

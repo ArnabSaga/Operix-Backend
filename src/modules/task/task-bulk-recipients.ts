@@ -18,12 +18,16 @@ export const BULK_BLOCKED_RECIPIENT_LIMIT = 10;
 export type BulkEligibilityReason =
   | 'NO_ACTIVE_RECIPIENTS'
   | 'MEMBER_WITHOUT_ACTIVE_REVIEWER'
+  | 'INDEPENDENT_REVIEWER_UNAVAILABLE'
   | 'TEAM_WITHOUT_ACTIVE_ADMIN'
   | 'TEAM_UNAVAILABLE';
 
 /** Why one specific Member cannot receive a review-required Task. */
 export type BulkRecipientBlockReason =
-  'NO_TEAM_MEMBERSHIP' | 'TEAM_ADMIN_NOT_ADMIN' | 'TEAM_ADMIN_INACTIVE';
+  | 'NO_TEAM_MEMBERSHIP'
+  | 'TEAM_ADMIN_NOT_ADMIN'
+  | 'TEAM_ADMIN_INACTIVE'
+  | 'NO_INDEPENDENT_REVIEWER';
 
 export interface BulkTeamAdmin {
   id: string;
@@ -61,6 +65,7 @@ export interface BulkRecipientBlocker {
 export interface BulkRecipientCounts {
   admins: number;
   members: number;
+  teamlessMembers: number;
   eligible: number;
   blocked: number;
 }
@@ -90,6 +95,7 @@ export interface BulkRecipientDiagnostics {
 const EMPTY_COUNTS: BulkRecipientCounts = {
   admins: 0,
   members: 0,
+  teamlessMembers: 0,
   eligible: 0,
   blocked: 0,
 };
@@ -107,37 +113,47 @@ export function evaluateTeamAdminReviewer(
 }
 
 /**
- * Pure evaluation of a resolved recipient set. It never queries and never
- * mutates, which is what lets the read-only preview reuse the exact rules the
- * create command applies inside its transaction.
+ * Pure evaluation of a resolved recipient set and the reviewer plan computed
+ * for it. It never queries and never mutates, which is what lets the read-only
+ * preview reuse the exact rules the create command applies inside its
+ * transaction.
+ *
+ * `reviewerBlockers` is the authoritative source of per-recipient blockers; the
+ * recipient shape alone is no longer sufficient because a Teamless Member is
+ * eligible whenever an independent reviewer exists.
  */
 export function evaluateBulkRecipients(
+  scope: TaskBatchScope,
   recipients: readonly BulkRecipient[],
+  reviewerBlockers: readonly BulkRecipientBlocker[],
 ): BulkRecipientEligibility {
   const admins = recipients.filter(
     (recipient) => recipient.role === UserRole.ADMIN,
   ).length;
   const members = recipients.length - admins;
-  const blockers: BulkRecipientBlocker[] = [];
+  const teamlessMembers = recipients.filter(
+    (recipient) =>
+      recipient.role === UserRole.MEMBER && recipient.teamMembership === null,
+  ).length;
 
-  for (const recipient of recipients) {
-    if (recipient.role !== UserRole.MEMBER) continue;
-    const team = recipient.teamMembership?.team ?? null;
-    if (!team) {
-      blockers.push({
-        id: recipient.publicId,
-        reason: 'NO_TEAM_MEMBERSHIP',
-        teamId: null,
-      });
-      continue;
-    }
-    const blockReason = evaluateTeamAdminReviewer(team.admin);
-    if (blockReason) {
-      blockers.push({
-        id: recipient.publicId,
-        reason: blockReason,
-        teamId: team.publicId,
-      });
+  // Defensive guards that must hold regardless of the caller: a per-recipient
+  // blocker can never target an unknown recipient, and a Teamless recipient is
+  // invalid only for a TEAM audience.
+  const known = new Set(recipients.map((recipient) => recipient.publicId));
+  const blockers = reviewerBlockers.filter((blocker) => known.has(blocker.id));
+  if (scope === TaskBatchScope.TEAM) {
+    for (const recipient of recipients) {
+      if (
+        recipient.role === UserRole.MEMBER &&
+        recipient.teamMembership === null &&
+        !blockers.some((blocker) => blocker.id === recipient.publicId)
+      ) {
+        blockers.push({
+          id: recipient.publicId,
+          reason: 'NO_TEAM_MEMBERSHIP',
+          teamId: null,
+        });
+      }
     }
   }
 
@@ -146,7 +162,11 @@ export function evaluateBulkRecipients(
     recipients.length === 0
       ? 'NO_ACTIVE_RECIPIENTS'
       : blocked > 0
-        ? 'MEMBER_WITHOUT_ACTIVE_REVIEWER'
+        ? blockers.some(
+            (blocker) => blocker.reason === 'NO_INDEPENDENT_REVIEWER',
+          )
+          ? 'INDEPENDENT_REVIEWER_UNAVAILABLE'
+          : 'MEMBER_WITHOUT_ACTIVE_REVIEWER'
         : null;
   const bounded = blockers.slice(0, BULK_BLOCKED_RECIPIENT_LIMIT);
 
@@ -156,6 +176,7 @@ export function evaluateBulkRecipients(
     counts: {
       admins,
       members,
+      teamlessMembers,
       eligible: recipients.length - blocked,
       blocked,
     },
@@ -202,6 +223,8 @@ function messageForReason(reason: BulkEligibilityReason): string {
       return 'No active Admin or Member recipients are available.';
     case 'MEMBER_WITHOUT_ACTIVE_REVIEWER':
       return 'Every active Member must have an active Team Admin reviewer.';
+    case 'INDEPENDENT_REVIEWER_UNAVAILABLE':
+      return 'Every recipient needs an independent reviewer, but no other active Super Admin is available.';
     case 'TEAM_WITHOUT_ACTIVE_ADMIN':
       return 'The selected Team must have an active Admin.';
     case 'TEAM_UNAVAILABLE':
@@ -235,6 +258,22 @@ export function assertBulkRecipientsEligible(
   if (eligibility.status === 'ELIGIBLE' || eligibility.reason === null) return;
 
   throwNotAssignable(scope, eligibility.reason, eligibility, teamId);
+}
+
+/**
+ * Throws the masked `TEAM_UNAVAILABLE` diagnostic. Used for an unknown Team and
+ * for a Team the viewer is not authorized to inspect, so both are identical.
+ */
+export function throwTeamUnavailable(
+  scope: TaskBatchScope,
+  requestedTeamId: string | null,
+): never {
+  throwNotAssignable(
+    scope,
+    'TEAM_UNAVAILABLE',
+    blockedTeamEligibility(scope, 'TEAM_UNAVAILABLE'),
+    requestedTeamId,
+  );
 }
 
 /**

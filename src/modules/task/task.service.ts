@@ -34,7 +34,10 @@ import {
 } from '../../shared/time/business-time.js';
 import type { AssignTaskDto } from './dto/assign-task.dto.js';
 import type { CompleteTaskDto } from './dto/complete-task.dto.js';
-import type { CreateTaskDto } from './dto/create-task.dto.js';
+import {
+  TASK_ASSIGNMENT_STRATEGY,
+  type CreateTaskDto,
+} from './dto/create-task.dto.js';
 import type { ListTaskQueryDto } from './dto/list-task-query.dto.js';
 import type { UpdateTaskDto } from './dto/update-task.dto.js';
 import {
@@ -48,9 +51,25 @@ import type {
   SafeTaskResponse,
 } from './task.interface.js';
 import { mapTaskResponse } from './task.mapper.js';
+import type { TaskRedactionContext } from './task.mapper.js';
 import { buildTaskListWhere, getTaskOrderBy } from './task-query.js';
-import { buildTaskScopeWhere } from './policies/task-scope.policy.js';
+import {
+  buildTaskDiscoveryScopeWhere,
+  buildTaskReadScopeWhere,
+  buildTaskScopeWhere,
+  TASK_CLAIM_POOL_WHERE,
+} from './policies/task-scope.policy.js';
+import type { TaskReadVisibility } from './policies/task-scope.policy.js';
 import { resolveAssignableTask } from './policies/task-assignment.policy.js';
+import {
+  buildClaimantWhere,
+  canRoleClaim,
+} from './policies/task-claim.policy.js';
+import {
+  evaluateTaskRelease,
+  isCurrentResponsibleActor,
+  type TaskReleaseBlockReason,
+} from './policies/task-release.policy.js';
 import {
   hasTaskMutationAuthority,
   taskMutationAuthoritySelect,
@@ -103,6 +122,7 @@ export class TaskService {
     const scope = dto.scope ?? TaskScope.TEAM;
     const completionMode = this.resolveCompletionMode(dto);
     this.validateScopeInput(viewer, dto, scope, completionMode);
+    this.validateAssignmentStrategyInput(dto);
     this.validateDistributionInput(dto, scope);
     this.validateRecurrenceInput(dto, completionMode, now);
     this.validateSelfClaimInput(dto, scope);
@@ -317,12 +337,21 @@ export class TaskService {
   async listTasks(
     viewer: OperixViewer,
     query: ListTaskQueryDto,
+    visibility: TaskReadVisibility = 'NARROW',
   ): Promise<PaginatedTaskResponse> {
     this.validateListFilters(query);
     const normalized = normalizePagination(query);
     const now = new Date();
-    const where = buildTaskListWhere(viewer, query, now);
+    // One predicate object feeds both `findMany` and `count` so the page and
+    // `meta.total` can never be computed from different authorization scopes.
+    const where = buildTaskListWhere(viewer, query, now, visibility);
     const orderBy = getTaskOrderBy(query.sort);
+    const redaction = this.buildRedactionContext(viewer, visibility);
+    // An Open Claim list row is visible through the discovery predicate alone.
+    // Only TEAM rows are reduction-only there: a GLOBAL row keeps the Stage B1
+    // organization read and its own redaction rule.
+    const discoveryList =
+      visibility === 'ORGANIZATION' && query.claimable === true;
     const [data, total] = await Promise.all([
       this.prisma.task.findMany({
         where,
@@ -334,7 +363,15 @@ export class TaskService {
       this.prisma.task.count({ where }),
     ]);
     return {
-      data: data.map((task) => mapTaskResponse(task, now)),
+      data: data.map((task) =>
+        mapTaskResponse(
+          task,
+          now,
+          discoveryList && task.scope === TaskScope.TEAM
+            ? this.buildRedactionContext(viewer, visibility, true)
+            : redaction,
+        ),
+      ),
       meta: createPaginationMeta({ ...normalized, total }),
     };
   }
@@ -346,6 +383,8 @@ export class TaskService {
     take: number,
   ): Promise<SafeTaskResponse[]> {
     this.validateListFilters(query);
+    // Deliberately narrow: exports never inherit organization-wide Global
+    // visibility, so they keep the fail-closed default.
     const tasks = await this.prisma.task.findMany({
       where: buildTaskListWhere(viewer, query, now),
       select: taskSelect,
@@ -355,19 +394,58 @@ export class TaskService {
     return tasks.map((task) => mapTaskResponse(task, now));
   }
 
+  /**
+   * Read a single Task.
+   *
+   * The primary predicate is the normal read scope. When that fails, an
+   * `ORGANIZATION` read falls back to the Open Claim discovery pool: a Member
+   * may open a claimable Task that currently belongs to their own Team, which is
+   * what makes the Available list actionable. The fallback is bounded by the
+   * exact claim preconditions, so a Task stops being readable the moment it is
+   * assigned, started or disabled, and the response is reduced to the
+   * discovery-only field set. No mutation authority is derived from it.
+   */
   async getTask(
     viewer: OperixViewer,
     taskId: string,
+    visibility: TaskReadVisibility = 'NARROW',
   ): Promise<SafeTaskResponse> {
-    const scopeWhere = buildTaskScopeWhere(viewer);
+    const now = new Date();
+    const scopeWhere = buildTaskReadScopeWhere(viewer, visibility);
     const task = await this.prisma.task.findFirst({
       where: {
         AND: [{ publicId: taskId }, scopeWhere],
       },
       select: taskSelect,
     });
-    if (!task) throw this.taskNotFound();
-    return mapTaskResponse(task, new Date());
+
+    if (task) {
+      return mapTaskResponse(
+        task,
+        now,
+        this.buildRedactionContext(viewer, visibility),
+      );
+    }
+
+    if (visibility !== 'ORGANIZATION') throw this.taskNotFound();
+
+    const discoverable = await this.prisma.task.findFirst({
+      where: {
+        AND: [
+          { publicId: taskId },
+          buildTaskDiscoveryScopeWhere(viewer),
+          TASK_CLAIM_POOL_WHERE,
+        ],
+      },
+      select: taskSelect,
+    });
+    if (!discoverable) throw this.taskNotFound();
+
+    return mapTaskResponse(
+      discoverable,
+      now,
+      this.buildRedactionContext(viewer, visibility, true),
+    );
   }
 
   async updateTask(
@@ -493,8 +571,9 @@ export class TaskService {
     viewer: OperixViewer,
     taskId: string,
     pagination: PaginationInput,
+    visibility: TaskReadVisibility = 'NARROW',
   ): Promise<PaginatedTaskStatusHistoryResponse> {
-    const scopeWhere = buildTaskScopeWhere(viewer);
+    const scopeWhere = buildTaskReadScopeWhere(viewer, visibility);
     const task = await this.prisma.task.findFirst({
       where: {
         AND: [{ publicId: taskId }, scopeWhere],
@@ -694,8 +773,8 @@ export class TaskService {
     taskId: string,
   ): Promise<SafeTaskResponse> {
     if (
-      viewer.role !== UserRole.MEMBER ||
-      viewer.status !== UserStatus.ACTIVE
+      viewer.status !== UserStatus.ACTIVE ||
+      (viewer.role !== UserRole.MEMBER && viewer.role !== UserRole.ADMIN)
     ) {
       throw this.forbidden();
     }
@@ -706,23 +785,53 @@ export class TaskService {
         this.prisma,
         async (tx) => {
           const claimedAt = new Date();
-          const task = await tx.task.findFirst({
-            where: { publicId: taskId },
-            select: {
-              id: true,
-              publicId: true,
-              referenceCode: true,
-              title: true,
-              priority: true,
-              dueAt: true,
-              status: true,
-              allowSelfClaim: true,
-              recurrenceId: true,
-              teamId: true,
-              createdById: true,
-            },
-          });
+          // ADMIN is resolved visibility-first so an inaccessible private Task
+          // and a nonexistent Task are indistinguishable: both never load a row
+          // and both surface the same 404. MEMBER keeps its Stage A query and
+          // its existing 403 contract.
+          const task =
+            viewer.role === UserRole.ADMIN
+              ? await tx.task.findFirst({
+                  where: {
+                    AND: [
+                      { publicId: taskId },
+                      buildTaskReadScopeWhere(viewer, 'ORGANIZATION'),
+                    ],
+                  },
+                  select: {
+                    id: true,
+                    publicId: true,
+                    referenceCode: true,
+                    title: true,
+                    priority: true,
+                    dueAt: true,
+                    status: true,
+                    scope: true,
+                    allowSelfClaim: true,
+                    recurrenceId: true,
+                    teamId: true,
+                    createdById: true,
+                  },
+                })
+              : await tx.task.findFirst({
+                  where: { publicId: taskId },
+                  select: {
+                    id: true,
+                    publicId: true,
+                    referenceCode: true,
+                    title: true,
+                    priority: true,
+                    dueAt: true,
+                    status: true,
+                    scope: true,
+                    allowSelfClaim: true,
+                    recurrenceId: true,
+                    teamId: true,
+                    createdById: true,
+                  },
+                });
           if (!task) throw this.taskNotFound();
+          if (!canRoleClaim(viewer.role, task.scope)) throw this.forbidden();
           if (task.recurrenceId) {
             throw new AppException(
               HttpStatus.CONFLICT,
@@ -749,14 +858,7 @@ export class TaskService {
           }
 
           const claimant = await tx.user.findFirst({
-            where: {
-              id: viewer.userId,
-              role: UserRole.MEMBER,
-              status: UserStatus.ACTIVE,
-              ...(task.teamId
-                ? { teamMembership: { teamId: task.teamId } }
-                : {}),
-            },
+            where: buildClaimantWhere(viewer, task),
             select: { id: true, name: true, email: true },
           });
           if (!claimant) throw this.forbidden();
@@ -806,7 +908,7 @@ export class TaskService {
               actorId: claimant.id,
               type: TASK_NOTIFICATION.TASK_CLAIMED,
               title: 'Task claimed',
-              body: `"${task.title}" was claimed by a Member.`,
+              body: `"${task.title}" was claimed.`,
               targetType: 'TASK',
               targetId: task.id,
             });
@@ -827,6 +929,136 @@ export class TaskService {
 
     await this.sendAssignmentBestEffort(result.mail);
     return result.task;
+  }
+
+  /**
+   * Voluntary release of self-claimed work.
+   *
+   * Only the current responsible user may release, and only work they personally
+   * claimed (`allowSelfClaim` is the provenance invariant — every administrative
+   * assignment writer clears it). The whole operation runs in one serializable
+   * transaction: an out-of-scope Task is a masked not-found, a readable Task held
+   * by someone else is `TASK_NOT_RESPONSIBLE`, and any state that is not unstarted
+   * self-claimed GLOBAL/TEAM work is `TASK_RELEASE_NOT_ALLOWED`.
+   *
+   * The response is built from inside the transaction because a narrow-scoped
+   * Member loses read access to TEAM work the moment their assignment closes.
+   */
+  async releaseTask(
+    viewer: OperixViewer,
+    taskId: string,
+  ): Promise<SafeTaskResponse> {
+    return runSerializableTransaction(this.prisma, async (tx) => {
+      const releasedAt = new Date();
+
+      // The request snapshot is never authority: re-read the actor.
+      const actor = await tx.user.findFirst({
+        where: { id: viewer.userId, status: UserStatus.ACTIVE },
+        select: { id: true, role: true },
+      });
+      if (!actor) throw this.forbidden();
+
+      // Resolve through the same organization read scope the detail endpoint
+      // uses, so a Task the viewer may read but does not hold is a responsibility
+      // error, while a foreign TEAM Task stays an indistinguishable 404.
+      const task = await tx.task.findFirst({
+        where: {
+          AND: [
+            { publicId: taskId },
+            buildTaskReadScopeWhere(viewer, 'ORGANIZATION'),
+          ],
+        },
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          scope: true,
+          startedAt: true,
+          recurrenceId: true,
+          allowSelfClaim: true,
+          createdById: true,
+        },
+      });
+      if (!task) throw this.taskNotFound();
+
+      // Exactly one active assignment must exist and it must be the actor's.
+      const activeAssignments = await tx.taskAssignment.findMany({
+        where: { taskId: task.id, unassignedAt: null },
+        select: { id: true, responsibleUserId: true, unassignedAt: true },
+        take: 2,
+      });
+      const current = activeAssignments[0];
+      if (
+        activeAssignments.length !== 1 ||
+        !current ||
+        !isCurrentResponsibleActor(actor.id, current)
+      ) {
+        throw this.notResponsible();
+      }
+
+      const eligibility = evaluateTaskRelease(task);
+      if (!eligibility.allowed) {
+        throw this.releaseNotAllowed(eligibility.reason);
+      }
+
+      // Conditional close of the active assignment: the partial unique index
+      // plus this guard make a second release of the same row a conflict, never
+      // a duplicate event.
+      const closed = await tx.taskAssignment.updateMany({
+        where: { id: current.id, unassignedAt: null },
+        data: { unassignedAt: releasedAt },
+      });
+      if (closed.count !== 1) throw this.releaseConflict();
+
+      // Conditional status transition keeps the accepted state machine linear.
+      const transitioned = await tx.task.updateMany({
+        where: { id: task.id, status: TaskStatus.ASSIGNED },
+        data: { status: TaskStatus.PENDING },
+      });
+      if (transitioned.count !== 1) throw this.releaseConflict();
+
+      // Fixed, system-generated history. No user-provided text can ever reach
+      // organization-visible history through this path.
+      await tx.taskStatusHistory.create({
+        data: {
+          taskId: task.id,
+          fromStatus: TaskStatus.ASSIGNED,
+          toStatus: TaskStatus.PENDING,
+          changedById: actor.id,
+          changedAt: releasedAt,
+          notes: 'Task released.',
+        },
+      });
+
+      // The releaser's identity already lives on ActivityLog.actor, so no
+      // internal identifier is serialized into metadata.
+      await writeActivity(tx, {
+        actorId: actor.id,
+        action: TASK_ACTIVITY.TASK_RELEASED,
+        entityType: 'TASK',
+        entityId: task.id,
+      });
+
+      // Notify the owner, never the releaser. No release email is required.
+      if (task.createdById !== actor.id) {
+        await createNotification(tx, {
+          receiverId: task.createdById,
+          actorId: actor.id,
+          type: TASK_NOTIFICATION.TASK_RELEASED,
+          title: 'Task released',
+          body: `"${task.title}" was released and is available again.`,
+          targetType: 'TASK',
+          targetId: task.id,
+        });
+      }
+
+      const updated = await tx.task.findUnique({
+        where: { id: task.id },
+        select: taskSelect,
+      });
+      if (!updated) throw this.taskNotFound();
+      return mapTaskResponse(updated, releasedAt);
+    });
   }
 
   async startTask(
@@ -970,6 +1202,19 @@ export class TaskService {
     return result.task;
   }
 
+  private buildRedactionContext(
+    viewer: OperixViewer,
+    visibility: TaskReadVisibility,
+    discoveryOnly = false,
+  ): TaskRedactionContext {
+    return {
+      visibility,
+      viewerUserId: viewer.userId,
+      viewerRole: viewer.role,
+      ...(discoveryOnly ? { discoveryOnly: true } : {}),
+    };
+  }
+
   private resolveCompletionMode(dto: CreateTaskDto): TaskCompletionMode {
     if (dto.scope === TaskScope.GLOBAL) {
       if (dto.completionMode === TaskCompletionMode.REVIEW_REQUIRED) {
@@ -1091,11 +1336,39 @@ export class TaskService {
     }
   }
 
+  private validateAssignmentStrategyInput(dto: CreateTaskDto): void {
+    const strategy = dto.assignmentStrategy;
+    if (!strategy) return;
+
+    const contradiction =
+      strategy === TASK_ASSIGNMENT_STRATEGY.DIRECT_ASSIGN
+        ? dto.responsibleUserId === undefined || dto.allowSelfClaim === true
+        : dto.responsibleUserId !== undefined ||
+          dto.recurrence !== undefined ||
+          dto.allowSelfClaim === false;
+
+    if (contradiction) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        TASK_ERROR_CODE.INVALID_TASK_ASSIGNMENT_STRATEGY,
+        strategy === TASK_ASSIGNMENT_STRATEGY.DIRECT_ASSIGN
+          ? 'Direct assignment requires a responsible user and cannot allow self claim.'
+          : 'Open claim requires no responsible user, no recurrence, and must allow self claim.',
+      );
+    }
+  }
+
   private resolveInitialSelfClaim(
     scope: TaskScope,
     dto: CreateTaskDto,
     hasResponsible: boolean,
   ): boolean {
+    if (dto.assignmentStrategy === TASK_ASSIGNMENT_STRATEGY.OPEN_CLAIM) {
+      return true;
+    }
+    if (dto.assignmentStrategy === TASK_ASSIGNMENT_STRATEGY.DIRECT_ASSIGN) {
+      return false;
+    }
     if (scope === TaskScope.GLOBAL) {
       return !dto.recurrence && !hasResponsible;
     }
@@ -1420,6 +1693,23 @@ export class TaskService {
       HttpStatus.FORBIDDEN,
       TASK_ERROR_CODE.TASK_NOT_RESPONSIBLE,
       'Only the current responsible user may perform this action.',
+    );
+  }
+
+  private releaseNotAllowed(reason: TaskReleaseBlockReason): AppException {
+    return new AppException(
+      HttpStatus.CONFLICT,
+      TASK_ERROR_CODE.TASK_RELEASE_NOT_ALLOWED,
+      'This Task can no longer be released.',
+      { reason },
+    );
+  }
+
+  private releaseConflict(): AppException {
+    return new AppException(
+      HttpStatus.CONFLICT,
+      TASK_ERROR_CODE.TASK_RELEASE_CONFLICT,
+      'The Task changed while it was being released. Please retry.',
     );
   }
 

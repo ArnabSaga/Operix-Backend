@@ -24,17 +24,21 @@ export class TaskBulkController {
    * as a Task public id.
    */
   @Get('recipients')
-  @RequireRoles(UserRole.SUPER_ADMIN)
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
-  previewRecipients(@Query() query: BulkRecipientPreviewQueryDto) {
+  previewRecipients(
+    @CurrentViewer() viewer: OperixViewer,
+    @Query() query: BulkRecipientPreviewQueryDto,
+  ) {
     return this.taskBulkService.previewBulkRecipients(
+      viewer,
       query.scope,
       query.teamId,
     );
   }
 
   @Post()
-  @RequireRoles(UserRole.SUPER_ADMIN)
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   createBulkTask(
     @CurrentViewer() viewer: OperixViewer,

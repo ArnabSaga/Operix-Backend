@@ -28,7 +28,10 @@ describe('bulk recipient diagnostics authorization', () => {
   const emails = {
     superAdmin: `bulk-preview-chief-${runId}@operix.test`,
     admin: `bulk-preview-admin-${runId}@operix.test`,
+    foreignAdmin: `bulk-preview-foreign-${runId}@operix.test`,
   };
+  let ownTeamPublicId: string | undefined;
+  let foreignTeamPublicId: string | undefined;
 
   beforeAll(async () => {
     const databaseUrl = getTestDatabaseUrl();
@@ -68,6 +71,29 @@ describe('bulk recipient diagnostics authorization', () => {
       where: { email: emails.admin },
       data: { role: UserRole.ADMIN, status: UserStatus.ACTIVE },
     });
+    await prisma.user.update({
+      where: { email: emails.foreignAdmin },
+      data: { role: UserRole.ADMIN, status: UserStatus.ACTIVE },
+    });
+
+    const admin = await prisma.user.findUniqueOrThrow({
+      where: { email: emails.admin },
+      select: { id: true },
+    });
+    const foreignAdmin = await prisma.user.findUniqueOrThrow({
+      where: { email: emails.foreignAdmin },
+      select: { id: true },
+    });
+    const ownTeam = await prisma.team.create({
+      data: { name: `Bulk preview own ${runId}`, adminId: admin.id },
+      select: { publicId: true },
+    });
+    const foreignTeam = await prisma.team.create({
+      data: { name: `Bulk preview foreign ${runId}`, adminId: foreignAdmin.id },
+      select: { publicId: true },
+    });
+    ownTeamPublicId = ownTeam.publicId;
+    foreignTeamPublicId = foreignTeam.publicId;
 
     app = await createTestApplication();
     superAdminAgent = await signInAs(app.getHttpServer(), {
@@ -84,6 +110,15 @@ describe('bulk recipient diagnostics authorization', () => {
     await app?.close();
 
     if (prisma) {
+      await prisma.team.deleteMany({
+        where: {
+          publicId: {
+            in: [ownTeamPublicId, foreignTeamPublicId].filter(
+              Boolean,
+            ) as string[],
+          },
+        },
+      });
       await prisma.user.deleteMany({
         where: { email: { endsWith: `-${runId}@operix.test` } },
       });
@@ -102,13 +137,78 @@ describe('bulk recipient diagnostics authorization', () => {
       });
   });
 
-  it('rejects a non Super Admin caller', async () => {
+  it('rejects an Admin Global preview', async () => {
     await requireAdminAgent()
       .get('/api/v1/tasks/bulk/recipients?scope=GLOBAL')
       .expect(403)
       .expect((response) => {
         expect(response.body).toMatchObject({ code: APP_ERROR_CODE.FORBIDDEN });
       });
+  });
+
+  it('lets an Admin preview an administered Team', async () => {
+    await requireAdminAgent()
+      .get(
+        `/api/v1/tasks/bulk/recipients?scope=TEAM&teamId=${ownTeamPublicId!}`,
+      )
+      .expect(200)
+      .expect((response) => {
+        expect(response.body).toMatchObject({
+          scope: 'TEAM',
+          team: { id: ownTeamPublicId, name: expect.any(String) as string },
+          eligibility: {
+            status: 'ELIGIBLE',
+            counts: {
+              admins: 1,
+              members: 0,
+              teamlessMembers: 0,
+              eligible: 1,
+              blocked: 0,
+            },
+          },
+        });
+        const body = response.body as {
+          reviewers: { role: UserRole; recipientCount: number }[];
+        };
+        expect(body.reviewers).toHaveLength(1);
+        expect(body.reviewers[0]).toMatchObject({
+          role: UserRole.SUPER_ADMIN,
+          recipientCount: 1,
+        });
+      });
+  });
+
+  it('masks a foreign Team exactly like a nonexistent Team', async () => {
+    const foreign = await requireAdminAgent()
+      .get(
+        `/api/v1/tasks/bulk/recipients?scope=TEAM&teamId=${foreignTeamPublicId!}`,
+      )
+      .expect(200);
+    const missing = await requireAdminAgent()
+      .get(`/api/v1/tasks/bulk/recipients?scope=TEAM&teamId=${randomUUID()}`)
+      .expect(200);
+
+    const masked = {
+      scope: 'TEAM',
+      team: null,
+      eligibility: {
+        status: 'BLOCKED',
+        reason: 'TEAM_UNAVAILABLE',
+        counts: {
+          admins: 0,
+          members: 0,
+          teamlessMembers: 0,
+          eligible: 0,
+          blocked: 0,
+        },
+        blocked: [],
+        blockedTruncated: false,
+      },
+      reviewers: [],
+      reviewersTruncated: false,
+    };
+    expect(foreign.body).toEqual(masked);
+    expect(missing.body).toEqual(masked);
   });
 
   it('returns the read-only eligibility summary to a Super Admin', async () => {

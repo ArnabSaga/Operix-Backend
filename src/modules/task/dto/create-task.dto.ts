@@ -4,6 +4,7 @@ import {
   IsBoolean,
   IsDate,
   IsEnum,
+  IsIn,
   IsOptional,
   IsInt,
   Max,
@@ -19,6 +20,20 @@ import {
   TaskRecurrenceFrequency,
   TaskScope,
 } from '../../../../generated/prisma/enums.js';
+
+/**
+ * Explicit creation intent.
+ *
+ * TypeScript-only: the persisted contract stays `status` + `allowSelfClaim`, so
+ * no Prisma enum and no migration are involved.
+ */
+export const TASK_ASSIGNMENT_STRATEGY = {
+  DIRECT_ASSIGN: 'DIRECT_ASSIGN',
+  OPEN_CLAIM: 'OPEN_CLAIM',
+} as const;
+
+export type TaskAssignmentStrategy =
+  (typeof TASK_ASSIGNMENT_STRATEGY)[keyof typeof TASK_ASSIGNMENT_STRATEGY];
 
 export class CreateTaskRecurrenceDto {
   @IsEnum(TaskRecurrenceFrequency)
@@ -101,6 +116,13 @@ export class CreateTaskDto {
   @IsOptional()
   @IsBoolean()
   allowSelfClaim?: boolean;
+
+  @IsOptional()
+  @IsIn([
+    TASK_ASSIGNMENT_STRATEGY.DIRECT_ASSIGN,
+    TASK_ASSIGNMENT_STRATEGY.OPEN_CLAIM,
+  ])
+  assignmentStrategy?: TaskAssignmentStrategy;
 
   @IsOptional()
   @ValidateNested()

@@ -61,6 +61,7 @@ function createTaskSource(
     allowSelfClaim: false,
     scheduledStartAt: null,
     occurrenceKey: '2026-10-05',
+    createdById: '22222222-2222-4222-8222-222222222222',
     team: null,
     category: null,
     reviewer: null,
@@ -74,6 +75,7 @@ function createTaskSource(
     },
     assignments: [
       {
+        responsibleUserId: '33333333-3333-4333-8333-333333333333',
         responsibleUser: {
           publicId: '33333333-3333-4333-8333-333333333333',
           name: 'Responsible',

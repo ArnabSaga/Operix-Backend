@@ -88,11 +88,21 @@ export interface BulkTaskResponse {
 /**
  * Read-only answer for `GET /tasks/bulk/recipients`. `eligibility` is identical
  * to the evaluation the create command performs inside its transaction.
+ *
+ * `reviewers` is bounded and contains public User UUIDs only, and only for an
+ * audience the caller is authorized to inspect. Creation never trusts it; it
+ * rebuilds the same plan inside the transaction.
  */
 export interface BulkRecipientPreviewResponse {
   scope: TaskBatchScope;
   team: { id: string; name: string } | null;
   eligibility: BulkRecipientEligibility;
+  reviewers: {
+    id: string;
+    role: UserRole;
+    recipientCount: number;
+  }[];
+  reviewersTruncated: boolean;
 }
 
 export interface SafeTaskStatusHistoryResponse {

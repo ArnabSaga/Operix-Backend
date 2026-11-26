@@ -44,12 +44,19 @@ import {
   buildBulkRecipientDiagnostics,
   evaluateBulkRecipients,
   evaluateTeamAdminReviewer,
+  throwTeamUnavailable,
   type BulkRecipient,
 } from './task-bulk-recipients.js';
+import {
+  buildBulkReviewerPlan,
+  type BulkReviewerPerson,
+  type BulkReviewerPlan,
+} from './task-bulk-reviewer.policy.js';
 import { generateTaskReferenceCode } from './task-reference.js';
 
 const BULK_TASK_TRANSACTION_TIMEOUT_MS = 60_000;
 const BULK_RECURRENCE_BATCH_SIZE = 25;
+const BULK_REVIEWER_LIMIT = 10;
 
 interface BulkTemplate {
   createdById: string;
@@ -82,13 +89,7 @@ export class TaskBulkService {
     viewer: OperixViewer,
     dto: CreateBulkTaskDto,
   ): Promise<BulkTaskResponse> {
-    if (viewer.role !== UserRole.SUPER_ADMIN) {
-      throw new AppException(
-        HttpStatus.FORBIDDEN,
-        APP_ERROR_CODE.FORBIDDEN,
-        'You do not have access to this action.',
-      );
-    }
+    this.assertCreationRole(viewer);
     if (dto.dueAt <= new Date()) {
       throw new AppException(
         HttpStatus.BAD_REQUEST,
@@ -101,16 +102,51 @@ export class TaskBulkService {
     const result = await runSerializableTransaction(
       this.prisma,
       async (tx) => {
-        const teamId = await this.resolveTeamId(tx, dto.scope, dto.teamId);
+        // The request snapshot is never the authority for creation: re-read the
+        // actor and revalidate Team administration inside the transaction.
+        const actor = await this.resolveCreationActor(tx, viewer);
+        this.assertScopeAuthority(actor.role, dto.scope);
+        if (dto.recurrence && actor.role !== UserRole.SUPER_ADMIN) {
+          throw this.forbidden(
+            'Recurring Everyone batches are not available for Team Admins.',
+          );
+        }
+
+        const team = await this.resolveAuthorizedTeam(
+          tx,
+          actor,
+          dto.scope,
+          dto.teamId,
+        );
+        const teamId = team?.id ?? null;
         const recipients = await this.resolveRecipients(tx, dto.scope, teamId);
+        const reviewerPlan = await this.resolveReviewerPlan(
+          tx,
+          actor,
+          dto.scope,
+          recipients,
+        );
         assertBulkRecipientsEligible(
           dto.scope,
-          evaluateBulkRecipients(recipients),
+          evaluateBulkRecipients(dto.scope, recipients, reviewerPlan.blockers),
           dto.scope === TaskBatchScope.TEAM ? (dto.teamId ?? null) : null,
         );
+        // Locking the actor and every selected reviewer serializes this batch
+        // against concurrent deactivation, so the statuses validated above are
+        // still valid at write time.
+        await this.lockAndValidateReviewers(tx, {
+          actorId: actor.id,
+          reviewers: reviewerPlan.reviewers.map((reviewer) => reviewer.id),
+          scope: dto.scope,
+          recipients,
+          plan: reviewerPlan,
+          teamPublicId:
+            dto.scope === TaskBatchScope.TEAM ? (dto.teamId ?? null) : null,
+        });
+
         const categoryId = await this.resolveCategoryId(tx, dto.categoryId);
         const template: BulkTemplate = {
-          createdById: viewer.userId,
+          createdById: actor.id,
           scope: dto.scope,
           teamId,
           categoryId,
@@ -153,6 +189,7 @@ export class TaskBulkService {
           template,
           dueAt: dto.dueAt,
           recipients,
+          reviewerAssignments: reviewerPlan.assignments,
           recurrenceId,
           occurrenceKey,
         });
@@ -178,22 +215,37 @@ export class TaskBulkService {
    * inside its own serializable transaction.
    */
   async previewBulkRecipients(
+    viewer: OperixViewer,
     scope: TaskBatchScope,
     teamPublicId?: string,
   ): Promise<BulkRecipientPreviewResponse> {
+    this.assertCreationRole(viewer);
     this.assertScope(scope, teamPublicId);
+
+    const actor = await this.resolveCreationActor(this.prisma, viewer);
+    this.assertScopeAuthority(actor.role, scope);
 
     if (scope === TaskBatchScope.GLOBAL) {
       const recipients = await this.resolveRecipients(this.prisma, scope, null);
+      const plan = await this.resolveReviewerPlan(
+        this.prisma,
+        actor,
+        scope,
+        recipients,
+      );
       return {
         scope,
         team: null,
-        eligibility: evaluateBulkRecipients(recipients),
+        eligibility: this.evaluatePlan(scope, recipients, plan),
+        ...this.boundedReviewers(plan),
       };
     }
 
     const team = await this.prisma.team.findFirst({
-      where: { publicId: teamPublicId! },
+      where: {
+        publicId: teamPublicId!,
+        ...(actor.role === UserRole.ADMIN ? { adminId: actor.id } : {}),
+      },
       select: {
         id: true,
         publicId: true,
@@ -206,6 +258,8 @@ export class TaskBulkService {
         scope,
         team: null,
         eligibility: blockedTeamEligibility(scope, 'TEAM_UNAVAILABLE'),
+        reviewers: [],
+        reviewersTruncated: false,
       };
     }
 
@@ -215,6 +269,8 @@ export class TaskBulkService {
         scope,
         team: responseTeam,
         eligibility: blockedTeamEligibility(scope, 'TEAM_WITHOUT_ACTIVE_ADMIN'),
+        reviewers: [],
+        reviewersTruncated: false,
       };
     }
 
@@ -223,10 +279,17 @@ export class TaskBulkService {
       scope,
       team.id,
     );
+    const plan = await this.resolveReviewerPlan(
+      this.prisma,
+      actor,
+      scope,
+      recipients,
+    );
     return {
       scope,
       team: responseTeam,
-      eligibility: evaluateBulkRecipients(recipients),
+      eligibility: this.evaluatePlan(scope, recipients, plan),
+      ...this.boundedReviewers(plan),
     };
   }
 
@@ -312,16 +375,14 @@ export class TaskBulkService {
           }
 
           let recipients: BulkRecipient[];
+          let reviewerPlan: BulkReviewerPlan;
           try {
-            recipients = await this.resolveRecipients(
+            const resolved = await this.resolveOccurrenceRecipients(
               tx,
-              recurrence.scope,
-              recurrence.teamId,
+              recurrence,
             );
-            assertBulkRecipientsEligible(
-              recurrence.scope,
-              evaluateBulkRecipients(recipients),
-            );
+            recipients = resolved.recipients;
+            reviewerPlan = resolved.reviewerPlan;
           } catch (error) {
             if (!(error instanceof AppException)) throw error;
             await this.recordBlocked(
@@ -361,6 +422,7 @@ export class TaskBulkService {
             },
             dueAt,
             recipients,
+            reviewerAssignments: reviewerPlan.assignments,
             recurrenceId,
             occurrenceKey,
           });
@@ -393,6 +455,7 @@ export class TaskBulkService {
       template: BulkTemplate;
       dueAt: Date;
       recipients: BulkRecipient[];
+      reviewerAssignments: ReadonlyMap<string, string>;
       recurrenceId: string | null;
       occurrenceKey: string | null;
     },
@@ -412,10 +475,17 @@ export class TaskBulkService {
 
     for (const recipient of input.recipients) {
       const memberTeam = recipient.teamMembership?.team ?? null;
-      const reviewerUserId =
-        recipient.role === UserRole.MEMBER
-          ? memberTeam!.admin.id
-          : input.template.createdById;
+      const reviewerUserId = input.reviewerAssignments.get(recipient.id);
+      if (!reviewerUserId) {
+        // Defensive: eligibility already asserted that every recipient has an
+        // independent reviewer. Reaching this means the plan and the recipient
+        // set drifted, so fail the whole batch rather than write an orphan.
+        throw new AppException(
+          HttpStatus.INTERNAL_SERVER_ERROR,
+          APP_ERROR_CODE.INTERNAL_SERVER_ERROR,
+          'Bulk reviewer plan is incomplete.',
+        );
+      }
       const task = await tx.task.create({
         data: {
           referenceCode: generateTaskReferenceCode(),
@@ -428,7 +498,7 @@ export class TaskBulkService {
           dueAt: input.dueAt,
           completionMode: TaskCompletionMode.REVIEW_REQUIRED,
           allowSelfClaim: false,
-          teamId: recipient.role === UserRole.MEMBER ? memberTeam!.id : null,
+          teamId: memberTeam?.id ?? null,
           categoryId: input.template.categoryId,
           createdById: input.template.createdById,
           batchId: batch.id,
@@ -591,21 +661,263 @@ export class TaskBulkService {
     }
   }
 
-  private async resolveTeamId(
+  private assertCreationRole(viewer: OperixViewer): void {
+    if (
+      viewer.role !== UserRole.SUPER_ADMIN &&
+      viewer.role !== UserRole.ADMIN
+    ) {
+      throw this.forbidden();
+    }
+  }
+
+  private assertScopeAuthority(role: UserRole, scope: TaskBatchScope): void {
+    if (role !== UserRole.SUPER_ADMIN && scope === TaskBatchScope.GLOBAL) {
+      throw this.forbidden('Only a Super Admin may create a global batch.');
+    }
+  }
+
+  private forbidden(
+    message = 'You do not have access to this action.',
+  ): AppException {
+    return new AppException(
+      HttpStatus.FORBIDDEN,
+      APP_ERROR_CODE.FORBIDDEN,
+      message,
+    );
+  }
+
+  /**
+   * Re-reads the caller inside the transaction. The request snapshot is never
+   * the authority for creation or preview.
+   */
+  private async resolveCreationActor(
+    tx: Pick<PrismaTransactionClient, 'user'>,
+    viewer: OperixViewer,
+  ): Promise<BulkReviewerPerson> {
+    const actor = await tx.user.findFirst({
+      where: {
+        id: viewer.userId,
+        status: UserStatus.ACTIVE,
+        role: { in: [UserRole.ADMIN, UserRole.SUPER_ADMIN] },
+      },
+      select: { id: true, role: true, status: true },
+    });
+    if (!actor) throw this.forbidden();
+    return actor;
+  }
+
+  /**
+   * Resolves and locks the Team audience.
+   *
+   * The row lock serializes a concurrent Team administration transfer against
+   * this creation: whichever transaction wins, the other observes the committed
+   * result (SERIALIZABLE raises P2034 and the shared retry re-reads). An Admin
+   * therefore cannot create a batch for a Team they no longer administer, and a
+   * foreign or nonexistent Team is masked identically.
+   */
+  private async resolveAuthorizedTeam(
     tx: PrismaTransactionClient,
+    actor: BulkReviewerPerson,
     scope: TaskBatchScope,
     publicId?: string,
-  ): Promise<string | null> {
+  ): Promise<{
+    id: string;
+    publicId: string;
+    admin: { id: string; role: UserRole; status: UserStatus };
+  } | null> {
     if (scope === TaskBatchScope.GLOBAL) return null;
+
     const team = await tx.team.findFirst({
-      where: { publicId: publicId! },
+      where: {
+        publicId: publicId!,
+        ...(actor.role === UserRole.ADMIN ? { adminId: actor.id } : {}),
+      },
+      select: { id: true },
+    });
+    if (!team) throwTeamUnavailable(scope, publicId ?? null);
+
+    await tx.$queryRaw`SELECT id FROM "team" WHERE id = ${team.id} FOR UPDATE`;
+
+    const locked = await tx.team.findUnique({
+      where: { id: team.id },
       select: {
         id: true,
         publicId: true,
         admin: { select: { id: true, role: true, status: true } },
       },
     });
-    return assertTeamAssignable(scope, team, publicId ?? null).id;
+    if (!locked) throwTeamUnavailable(scope, publicId ?? null);
+    if (actor.role === UserRole.ADMIN && locked.admin.id !== actor.id) {
+      throwTeamUnavailable(scope, publicId ?? null);
+    }
+
+    assertTeamAssignable(scope, locked, publicId ?? null);
+    return locked;
+  }
+
+  /**
+   * Deterministic independent Super Admin: the oldest ACTIVE Super Admin that is
+   * not the creator. Only an Admin-created Team batch needs it (the creator is
+   * itself a recipient), but resolution is centralised so preview and creation
+   * cannot diverge.
+   */
+  private async resolveIndependentSuperAdmin(
+    tx: Pick<PrismaTransactionClient, 'user'>,
+    actor: BulkReviewerPerson,
+  ): Promise<BulkReviewerPerson | null> {
+    if (actor.role !== UserRole.ADMIN) return null;
+
+    return tx.user.findFirst({
+      where: {
+        role: UserRole.SUPER_ADMIN,
+        status: UserStatus.ACTIVE,
+        id: { not: actor.id },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, role: true, status: true },
+    });
+  }
+
+  private async resolveReviewerPlan(
+    tx: Pick<PrismaTransactionClient, 'user'>,
+    actor: BulkReviewerPerson,
+    scope: TaskBatchScope,
+    recipients: BulkRecipient[],
+  ): Promise<BulkReviewerPlan> {
+    const independentSuperAdmin = await this.resolveIndependentSuperAdmin(
+      tx,
+      actor,
+    );
+    return buildBulkReviewerPlan({
+      scope,
+      recipients,
+      creator: actor,
+      independentSuperAdmin,
+    });
+  }
+
+  private evaluatePlan(
+    scope: TaskBatchScope,
+    recipients: BulkRecipient[],
+    plan: BulkReviewerPlan,
+  ) {
+    return evaluateBulkRecipients(scope, recipients, plan.blockers);
+  }
+
+  private boundedReviewers(plan: BulkReviewerPlan) {
+    const bounded = plan.reviewers.slice(0, BULK_REVIEWER_LIMIT);
+    return {
+      reviewers: bounded,
+      reviewersTruncated: plan.reviewers.length > bounded.length,
+    };
+  }
+
+  /**
+   * Locks the actor and every selected reviewer, then revalidates that each is
+   * still an ACTIVE ADMIN or SUPER_ADMIN at write time. Locks are taken in a
+   * stable order so concurrent batches cannot deadlock.
+   */
+  private async lockAndValidateReviewers(
+    tx: PrismaTransactionClient,
+    input: {
+      actorId: string;
+      reviewers: string[];
+      scope: TaskBatchScope;
+      recipients: BulkRecipient[];
+      plan: BulkReviewerPlan;
+      teamPublicId: string | null;
+    },
+  ): Promise<void> {
+    const ids = [...new Set([input.actorId, ...input.reviewers])].sort();
+    for (const id of ids) {
+      await tx.$queryRaw`SELECT id FROM "user" WHERE id = ${id} FOR UPDATE`;
+    }
+
+    const users = await tx.user.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, role: true, status: true },
+    });
+    const byId = new Map(users.map((user) => [user.id, user]));
+    const isEligibleReviewer = (user: {
+      role: UserRole;
+      status: UserStatus;
+    }): boolean =>
+      user.status === UserStatus.ACTIVE &&
+      (user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN);
+
+    const actor = byId.get(input.actorId);
+    if (!actor || !isEligibleReviewer(actor)) {
+      throw this.forbidden();
+    }
+
+    const invalid = new Set(
+      input.reviewers.filter((id) => {
+        const reviewer = byId.get(id);
+        return !reviewer || !isEligibleReviewer(reviewer);
+      }),
+    );
+    if (invalid.size === 0) return;
+
+    const blockers = input.recipients
+      .filter((recipient) => {
+        const reviewerId = input.plan.assignments.get(recipient.id);
+        return reviewerId !== undefined && invalid.has(reviewerId);
+      })
+      .map((recipient) => ({
+        id: recipient.publicId,
+        reason: 'NO_INDEPENDENT_REVIEWER' as const,
+        teamId: null,
+      }));
+    const eligibility = evaluateBulkRecipients(input.scope, input.recipients, [
+      ...input.plan.blockers,
+      ...blockers,
+    ]);
+
+    throw new AppException(
+      HttpStatus.CONFLICT,
+      TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
+      'Every recipient needs an active independent reviewer.',
+      buildBulkRecipientDiagnostics(
+        input.scope,
+        eligibility,
+        input.teamPublicId,
+      ),
+    );
+  }
+
+  private async resolveOccurrenceRecipients(
+    tx: PrismaTransactionClient,
+    recurrence: {
+      scope: TaskBatchScope;
+      teamId: string | null;
+      createdById: string;
+      createdBy: { role: UserRole; status: UserStatus };
+    },
+  ): Promise<{ recipients: BulkRecipient[]; reviewerPlan: BulkReviewerPlan }> {
+    const recipients = await this.resolveRecipients(
+      tx,
+      recurrence.scope,
+      recurrence.teamId,
+    );
+    const reviewerPlan = buildBulkReviewerPlan({
+      scope: recurrence.scope,
+      recipients,
+      creator: {
+        id: recurrence.createdById,
+        role: recurrence.createdBy.role,
+        status: recurrence.createdBy.status,
+      },
+      independentSuperAdmin: null,
+    });
+    assertBulkRecipientsEligible(
+      recurrence.scope,
+      evaluateBulkRecipients(
+        recurrence.scope,
+        recipients,
+        reviewerPlan.blockers,
+      ),
+    );
+    return { recipients, reviewerPlan };
   }
 
   private async resolveCategoryId(

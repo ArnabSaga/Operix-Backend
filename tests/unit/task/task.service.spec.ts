@@ -7,6 +7,7 @@ import {
   TaskPriority,
   TaskScope,
   TaskStatus,
+  TaskReminderStatus,
   UserRole,
   UserStatus,
 } from '../../../generated/prisma/enums';
@@ -102,10 +103,12 @@ function createTask(
       },
       enumerable: false,
     },
+    createdById: { value: task.owner.id, enumerable: false },
     assignments: {
       value: task.responsible
         ? [
             {
+              responsibleUserId: task.responsible.id,
               responsibleUser: {
                 publicId: task.responsible.id,
                 name: task.responsible.name,
@@ -273,6 +276,30 @@ describe('CreateTaskDto distribution validation', () => {
     expect(validateSync(valid)).toHaveLength(0);
     expect(validateSync(disabled)).not.toHaveLength(0);
     expect(validateSync(excessiveLead)).not.toHaveLength(0);
+  });
+});
+
+describe('CreateTaskDto assignment strategy validation', () => {
+  it('accepts only the two explicit strategies', () => {
+    const direct = plainToInstance(CreateTaskDto, {
+      title: 'Direct work',
+      teamId: 'team-a',
+      assignmentStrategy: 'DIRECT_ASSIGN',
+    });
+    const open = plainToInstance(CreateTaskDto, {
+      title: 'Open work',
+      teamId: 'team-a',
+      assignmentStrategy: 'OPEN_CLAIM',
+    });
+    const invalid = plainToInstance(CreateTaskDto, {
+      title: 'Ambiguous work',
+      teamId: 'team-a',
+      assignmentStrategy: 'ASSIGN_LATER',
+    });
+
+    expect(validateSync(direct)).toHaveLength(0);
+    expect(validateSync(open)).toHaveLength(0);
+    expect(validateSync(invalid)).toHaveLength(1);
   });
 });
 
@@ -671,6 +698,159 @@ describe('TaskService', () => {
         entityId: 'task-a',
       }) as Record<string, unknown>,
     });
+  });
+
+  it('rejects contradictory explicit assignment strategies before any write', async () => {
+    const transaction = jestApi.fn();
+    const prisma = { $transaction: transaction } as unknown as PrismaService;
+    const service = createTaskService(prisma);
+    const admin = createViewer(UserRole.ADMIN);
+
+    const rejected: CreateTaskDto[] = [
+      {
+        title: 'No assignee',
+        teamId: 'team-a',
+        assignmentStrategy: 'DIRECT_ASSIGN',
+      },
+      {
+        title: 'Direct plus self claim',
+        teamId: 'team-a',
+        responsibleUserId: 'member-a',
+        allowSelfClaim: true,
+        assignmentStrategy: 'DIRECT_ASSIGN',
+      },
+      {
+        title: 'Open with assignee',
+        teamId: 'team-a',
+        responsibleUserId: 'member-a',
+        assignmentStrategy: 'OPEN_CLAIM',
+      },
+      {
+        title: 'Open with self claim disabled',
+        teamId: 'team-a',
+        allowSelfClaim: false,
+        assignmentStrategy: 'OPEN_CLAIM',
+      },
+    ];
+
+    for (const dto of rejected) {
+      await expect(service.createTask(admin, dto)).rejects.toMatchObject({
+        status: HttpStatus.BAD_REQUEST,
+        response: {
+          code: TASK_ERROR_CODE.INVALID_TASK_ASSIGNMENT_STRATEGY,
+        },
+      });
+    }
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects Open Claim combined with recurrence', async () => {
+    const transaction = jestApi.fn();
+    const prisma = { $transaction: transaction } as unknown as PrismaService;
+    const service = createTaskService(prisma);
+
+    await expect(
+      service.createTask(createViewer(UserRole.ADMIN), {
+        title: 'Open recurring',
+        teamId: 'team-a',
+        dueAt: new Date('2099-09-25T11:00:00.000Z'),
+        recurrence: { frequency: 'MONTHLY' },
+        assignmentStrategy: 'OPEN_CLAIM',
+      }),
+    ).rejects.toMatchObject({ status: HttpStatus.BAD_REQUEST });
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('persists Open Claim as a pending Team task that allows claiming', async () => {
+    const task = createTask({
+      status: TaskStatus.PENDING,
+      allowSelfClaim: true,
+    });
+    const tx = {
+      team: { findFirst: jestApi.fn().mockResolvedValue({ id: 'team-a' }) },
+      task: { create: jestApi.fn().mockResolvedValue(task) },
+      taskStatusHistory: { create: jestApi.fn().mockResolvedValue({}) },
+      activityLog: { create: jestApi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: jestApi.fn(
+        (callback: (transaction: typeof tx) => Promise<unknown>) =>
+          callback(tx),
+      ),
+    } as unknown as PrismaService;
+    const service = createTaskService(prisma);
+
+    await service.createTask(createViewer(UserRole.ADMIN), {
+      title: 'Open team work',
+      teamId: 'team-a',
+      completionMode: TaskCompletionMode.DIRECT,
+      assignmentStrategy: 'OPEN_CLAIM',
+    });
+
+    expect(tx.task.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        status: TaskStatus.PENDING,
+        allowSelfClaim: true,
+      }) as Record<string, unknown>,
+      select: expect.any(Object) as object,
+    });
+    expect((tx as Record<string, unknown>).taskAssignment).toBeUndefined();
+  });
+
+  it('persists Direct Assign as an assigned task that denies claiming', async () => {
+    const task = createTask({
+      status: TaskStatus.ASSIGNED,
+      allowSelfClaim: false,
+      responsible: {
+        id: 'member-a',
+        name: 'Member A',
+        role: UserRole.MEMBER,
+        employeeId: null,
+        designation: null,
+      },
+    });
+    const tx = {
+      team: { findFirst: jestApi.fn().mockResolvedValue({ id: 'team-a' }) },
+      user: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'member-a',
+          name: 'Member A',
+          email: 'member@example.com',
+        }),
+      },
+      task: {
+        create: jestApi.fn().mockResolvedValue(task),
+        findFirst: jestApi.fn().mockResolvedValue(task),
+      },
+      taskAssignment: { create: jestApi.fn().mockResolvedValue({}) },
+      taskStatusHistory: { create: jestApi.fn().mockResolvedValue({}) },
+      activityLog: { create: jestApi.fn().mockResolvedValue({}) },
+      notification: { create: jestApi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: jestApi.fn(
+        (callback: (transaction: typeof tx) => Promise<unknown>) =>
+          callback(tx),
+      ),
+    } as unknown as PrismaService;
+    const service = createTaskService(prisma);
+
+    await service.createTask(createViewer(UserRole.ADMIN), {
+      title: 'Direct team work',
+      teamId: 'team-a',
+      completionMode: TaskCompletionMode.DIRECT,
+      responsibleUserId: 'member-a-public',
+      assignmentStrategy: 'DIRECT_ASSIGN',
+    });
+
+    expect(tx.task.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        status: TaskStatus.ASSIGNED,
+        allowSelfClaim: false,
+      }) as Record<string, unknown>,
+      select: expect.any(Object) as object,
+    });
+    expect(tx.taskAssignment.create).toHaveBeenCalledTimes(1);
   });
 
   it('returns TASK_NOT_FOUND when a globally visible task does not exist', async () => {
@@ -2147,7 +2327,9 @@ describe('TaskService Team responsibility eligibility', () => {
     expect(tx.taskAssignment.create).toHaveBeenCalledTimes(1);
   });
 
-  function claimTask(overrides: { teamId?: string | null } = {}) {
+  function claimTask(
+    overrides: { teamId?: string | null; scope?: TaskScope } = {},
+  ) {
     return {
       id: 'task-a',
       publicId: 'task-a',
@@ -2156,6 +2338,7 @@ describe('TaskService Team responsibility eligibility', () => {
       priority: TaskPriority.MEDIUM,
       dueAt: null,
       status: TaskStatus.PENDING,
+      scope: overrides.scope ?? TaskScope.TEAM,
       allowSelfClaim: true,
       recurrenceId: null,
       createdById: 'admin-a',
@@ -2260,5 +2443,428 @@ describe('TaskService Team responsibility eligibility', () => {
     ).resolves.toBeDefined();
 
     expect(userWhere(tx)).not.toHaveProperty('teamMembership');
+  });
+
+  it('allows an Admin to claim an eligible Global task without Team constraints', async () => {
+    const task = claimTask({ teamId: null, scope: TaskScope.GLOBAL });
+    const tx = {
+      task: {
+        findFirst: jestApi.fn().mockResolvedValue(task),
+        updateMany: jestApi.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jestApi.fn().mockResolvedValue(
+          createTask({
+            scope: TaskScope.GLOBAL,
+            team: null,
+            status: TaskStatus.ASSIGNED,
+            completionMode: TaskCompletionMode.DIRECT,
+          }),
+        ),
+      },
+      taskAssignment: {
+        findFirst: jestApi.fn().mockResolvedValue(null),
+        create: jestApi.fn().mockResolvedValue({ id: 'a-1' }),
+      },
+      user: { findFirst: jestApi.fn().mockResolvedValue(eligibleMember) },
+      taskStatusHistory: {
+        create: jestApi.fn().mockResolvedValue({ id: 'h' }),
+      },
+      activityLog: { create: jestApi.fn().mockResolvedValue({ id: 'l' }) },
+      notification: { create: jestApi.fn().mockResolvedValue({ id: 'n' }) },
+    };
+    const service = createTaskService(transactionPrisma(tx));
+
+    await expect(
+      service.claimTask(createViewer(UserRole.ADMIN), 'task-a'),
+    ).resolves.toBeDefined();
+
+    expect(userWhere(tx)).toMatchObject({
+      id: 'admin-a',
+      role: UserRole.ADMIN,
+      status: UserStatus.ACTIVE,
+    });
+    expect(userWhere(tx)).not.toHaveProperty('teamMembership');
+    expect(tx.taskAssignment.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the Admin read-scope predicate so an unreadable private task is masked as not found', async () => {
+    const tx = {
+      task: { findFirst: jestApi.fn().mockResolvedValue(null) },
+      taskAssignment: {
+        findFirst: jestApi.fn(),
+        create: jestApi.fn(),
+      },
+      user: { findFirst: jestApi.fn() },
+      taskStatusHistory: { create: jestApi.fn() },
+      activityLog: { create: jestApi.fn() },
+      notification: { create: jestApi.fn() },
+    };
+    const service = createTaskService(transactionPrisma(tx));
+
+    try {
+      await service.claimTask(createViewer(UserRole.ADMIN), 'task-a');
+      throw new Error('Expected claim to fail.');
+    } catch (error) {
+      expectAppException(error, {
+        status: HttpStatus.NOT_FOUND,
+        code: TASK_ERROR_CODE.TASK_NOT_FOUND,
+      });
+    }
+
+    const argument = (tx.task.findFirst as { mock: { calls: unknown[][] } })
+      .mock.calls[0]?.[0] as { where?: { AND?: unknown[] } };
+    expect(argument.where?.AND).toHaveLength(2);
+    expect(argument.where?.AND?.[0]).toEqual({ publicId: 'task-a' });
+    expect(argument.where?.AND?.[1]).toHaveProperty('OR');
+    expect(tx.taskAssignment.findFirst).not.toHaveBeenCalled();
+    expect(tx.taskAssignment.create).not.toHaveBeenCalled();
+    expect(tx.taskStatusHistory.create).not.toHaveBeenCalled();
+    expect(tx.activityLog.create).not.toHaveBeenCalled();
+    expect(tx.notification.create).not.toHaveBeenCalled();
+  });
+
+  it.each([TaskScope.TEAM, TaskScope.INDIVIDUAL])(
+    'refuses an Admin claim on a readable %s task and writes nothing',
+    async (scope) => {
+      const task = claimTask({
+        scope,
+        teamId: scope === TaskScope.TEAM ? 'team-a' : null,
+      });
+      const tx = {
+        task: { findFirst: jestApi.fn().mockResolvedValue(task) },
+        taskAssignment: {
+          findFirst: jestApi.fn(),
+          create: jestApi.fn(),
+        },
+        user: { findFirst: jestApi.fn() },
+        taskStatusHistory: { create: jestApi.fn() },
+        activityLog: { create: jestApi.fn() },
+        notification: { create: jestApi.fn() },
+      };
+      const service = createTaskService(transactionPrisma(tx));
+
+      try {
+        await service.claimTask(createViewer(UserRole.ADMIN), 'task-a');
+        throw new Error('Expected claim to fail.');
+      } catch (error) {
+        expectAppException(error, {
+          status: HttpStatus.FORBIDDEN,
+          code: APP_ERROR_CODE.FORBIDDEN,
+        });
+      }
+
+      expect(tx.taskAssignment.findFirst).not.toHaveBeenCalled();
+      expect(tx.taskAssignment.create).not.toHaveBeenCalled();
+      expect(tx.taskStatusHistory.create).not.toHaveBeenCalled();
+      expect(tx.activityLog.create).not.toHaveBeenCalled();
+      expect(tx.notification.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a Super Admin self claim forbidden', async () => {
+    const tx = {
+      task: { findFirst: jestApi.fn() },
+      taskAssignment: { findFirst: jestApi.fn(), create: jestApi.fn() },
+      user: { findFirst: jestApi.fn() },
+    };
+    const service = createTaskService(transactionPrisma(tx));
+
+    await expect(
+      service.claimTask(createViewer(UserRole.SUPER_ADMIN), 'task-a'),
+    ).rejects.toMatchObject({
+      status: HttpStatus.FORBIDDEN,
+      response: { code: APP_ERROR_CODE.FORBIDDEN },
+    });
+    expect(tx.task.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('keeps an inactive Admin claim forbidden', async () => {
+    const tx = { task: { findFirst: jestApi.fn() } };
+    const service = createTaskService(transactionPrisma(tx));
+
+    await expect(
+      service.claimTask(
+        { ...createViewer(UserRole.ADMIN), status: UserStatus.SUSPENDED },
+        'task-a',
+      ),
+    ).rejects.toMatchObject({
+      status: HttpStatus.FORBIDDEN,
+      response: { code: APP_ERROR_CODE.FORBIDDEN },
+    });
+    expect(tx.task.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('notifies the creator with role-neutral claim wording', async () => {
+    const task = claimTask({ teamId: null, scope: TaskScope.GLOBAL });
+    const tx = {
+      task: {
+        findFirst: jestApi.fn().mockResolvedValue(task),
+        updateMany: jestApi.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jestApi.fn().mockResolvedValue(
+          createTask({
+            scope: TaskScope.GLOBAL,
+            team: null,
+            status: TaskStatus.ASSIGNED,
+            completionMode: TaskCompletionMode.DIRECT,
+          }),
+        ),
+      },
+      taskAssignment: {
+        findFirst: jestApi.fn().mockResolvedValue(null),
+        create: jestApi.fn().mockResolvedValue({ id: 'a-1' }),
+      },
+      user: { findFirst: jestApi.fn().mockResolvedValue(eligibleMember) },
+      taskStatusHistory: {
+        create: jestApi.fn().mockResolvedValue({ id: 'h' }),
+      },
+      activityLog: { create: jestApi.fn().mockResolvedValue({ id: 'l' }) },
+      notification: { create: jestApi.fn().mockResolvedValue({ id: 'n' }) },
+    };
+    const service = createTaskService(transactionPrisma(tx));
+
+    await service.claimTask(createViewer(UserRole.ADMIN), 'task-a');
+
+    const claimedNotification = (
+      tx.notification.create as { mock: { calls: unknown[][] } }
+    ).mock.calls
+      .map((call) => call[0] as { data: { type: string; body: string } })
+      .find((input) => input.data.type === TASK_NOTIFICATION.TASK_CLAIMED);
+
+    expect(claimedNotification?.data.body).toBe(`"${task.title}" was claimed.`);
+    expect(claimedNotification?.data.body).not.toMatch(/Member|Admin/i);
+  });
+});
+
+describe('Task read visibility plumbing', () => {
+  const organizationGlobalBranch = {
+    scope: TaskScope.GLOBAL,
+    teamId: null,
+  };
+
+  interface CapturedWhere {
+    findManyWhere?: unknown;
+    countWhere?: unknown;
+  }
+
+  function mockPrisma(tasks: unknown[]) {
+    const captured: CapturedWhere = {};
+    return {
+      captured,
+      task: {
+        findMany: jestApi.fn((args: { where: unknown }) => {
+          captured.findManyWhere = args.where;
+          return Promise.resolve(tasks);
+        }),
+        count: jestApi.fn((args: { where: unknown }) => {
+          captured.countWhere = args.where;
+          return Promise.resolve(tasks.length);
+        }),
+      },
+    };
+  }
+
+  it('keeps an internal GLOBAL query narrow by default', async () => {
+    const prisma = mockPrisma([]);
+    const service = createTaskService(prisma as unknown as PrismaService);
+
+    await service.listTasks(createViewer(UserRole.MEMBER), {
+      scope: TaskScope.GLOBAL,
+    });
+
+    const findManyArgs = prisma.captured.findManyWhere as {
+      AND: unknown[];
+    };
+    expect(findManyArgs.AND).toEqual([
+      {
+        assignments: {
+          some: { responsibleUserId: 'member-a', unassignedAt: null },
+        },
+      },
+      { scope: TaskScope.GLOBAL },
+    ]);
+
+    const whereJson = JSON.stringify(prisma.captured.findManyWhere);
+    expect(whereJson).not.toContain(JSON.stringify(organizationGlobalBranch));
+  });
+
+  it('widens a controller ORGANIZATION GLOBAL query', async () => {
+    const prisma = mockPrisma([]);
+    const service = createTaskService(prisma as unknown as PrismaService);
+
+    await service.listTasks(
+      createViewer(UserRole.MEMBER),
+      { scope: TaskScope.GLOBAL },
+      'ORGANIZATION',
+    );
+
+    const findManyArgs = prisma.captured.findManyWhere;
+    expect(findManyArgs).toEqual({
+      AND: [
+        {
+          OR: [
+            {
+              assignments: {
+                some: { responsibleUserId: 'member-a', unassignedAt: null },
+              },
+            },
+            organizationGlobalBranch,
+          ],
+        },
+        { scope: TaskScope.GLOBAL },
+      ],
+    });
+  });
+
+  it('counts with the exact predicate used to fetch the page', async () => {
+    const prisma = mockPrisma([]);
+    const service = createTaskService(prisma as unknown as PrismaService);
+
+    await service.listTasks(
+      createViewer(UserRole.MEMBER),
+      { scope: TaskScope.GLOBAL },
+      'ORGANIZATION',
+    );
+
+    expect(prisma.captured.countWhere).toBe(prisma.captured.findManyWhere);
+  });
+
+  it('never widens an export GLOBAL query', async () => {
+    const prisma = mockPrisma([]);
+    const service = createTaskService(prisma as unknown as PrismaService);
+
+    await service.getTasksForExport(
+      createViewer(UserRole.MEMBER),
+      { scope: TaskScope.GLOBAL },
+      fixedDate,
+      100,
+    );
+
+    const whereJson = JSON.stringify(prisma.captured.findManyWhere);
+    expect(whereJson).not.toContain(JSON.stringify(organizationGlobalBranch));
+  });
+
+  it('redacts an organization-only Global list row but not a narrow one', async () => {
+    const globalTask = createTask({
+      id: 'global-task',
+      scope: TaskScope.GLOBAL,
+      team: null,
+      completionNote: 'Private note',
+      owner: {
+        id: 'admin-a',
+        name: 'Admin A',
+        role: UserRole.ADMIN,
+        employeeId: 'EMP-ADMIN',
+        designation: 'Admin',
+      },
+      reminder: {
+        status: TaskReminderStatus.PENDING,
+        scheduledAt: fixedDate,
+        sentAt: null,
+      },
+    });
+    const prisma = mockPrisma([globalTask]);
+    const service = createTaskService(prisma as unknown as PrismaService);
+
+    const organization = await service.listTasks(
+      createViewer(UserRole.MEMBER),
+      { scope: TaskScope.GLOBAL },
+      'ORGANIZATION',
+    );
+    const narrow = await service.listTasks(createViewer(UserRole.MEMBER), {
+      scope: TaskScope.GLOBAL,
+    });
+
+    expect(organization.data[0]!.completionNote).toBeNull();
+    expect(organization.data[0]!.reminder).toBeNull();
+    expect(organization.data[0]!.owner.employeeId).toBeNull();
+
+    expect(narrow.data[0]!.completionNote).toBe('Private note');
+    expect(narrow.data[0]!.reminder).not.toBeNull();
+    expect(narrow.data[0]!.owner.employeeId).toBe('EMP-ADMIN');
+  });
+
+  it('redacts detail and list identically for the same viewer and Task', async () => {
+    const globalTask = createTask({
+      id: 'global-task',
+      scope: TaskScope.GLOBAL,
+      team: null,
+      completionNote: 'Private note',
+      owner: {
+        id: 'admin-a',
+        name: 'Admin A',
+        role: UserRole.ADMIN,
+        employeeId: 'EMP-ADMIN',
+        designation: 'Admin',
+      },
+    });
+    const prisma = {
+      task: {
+        findMany: jestApi.fn().mockResolvedValue([globalTask]),
+        count: jestApi.fn().mockResolvedValue(1),
+        findFirst: jestApi.fn().mockResolvedValue(globalTask),
+      },
+    };
+    const service = createTaskService(prisma as unknown as PrismaService);
+
+    const list = await service.listTasks(
+      createViewer(UserRole.MEMBER),
+      { scope: TaskScope.GLOBAL },
+      'ORGANIZATION',
+    );
+    const detail = await service.getTask(
+      createViewer(UserRole.MEMBER),
+      'global-task',
+      'ORGANIZATION',
+    );
+
+    expect(detail).toEqual(list.data[0]);
+  });
+
+  it('scopes history reads through the same organization predicate', async () => {
+    let capturedWhere: unknown;
+    const prisma = {
+      task: {
+        findFirst: jestApi.fn((args: { where: unknown }) => {
+          capturedWhere = args.where;
+          return Promise.resolve({
+            id: 'task-db',
+            publicId: 'global-task',
+          });
+        }),
+      },
+      taskStatusHistory: {
+        findMany: jestApi.fn().mockResolvedValue([]),
+        count: jestApi.fn().mockResolvedValue(0),
+      },
+    };
+    const service = createTaskService(prisma as unknown as PrismaService);
+
+    await expect(
+      service.getTaskHistory(
+        createViewer(UserRole.MEMBER),
+        'global-task',
+        { page: 1, limit: 20 },
+        'ORGANIZATION',
+      ),
+    ).resolves.toEqual({
+      data: [],
+      meta: { page: 1, limit: 20, total: 0, totalPages: 0 },
+    });
+
+    const args = capturedWhere as {
+      AND: unknown[];
+    };
+    expect(args.AND).toEqual([
+      { publicId: 'global-task' },
+      {
+        OR: [
+          {
+            assignments: {
+              some: { responsibleUserId: 'member-a', unassignedAt: null },
+            },
+          },
+          organizationGlobalBranch,
+        ],
+      },
+    ]);
   });
 });

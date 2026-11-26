@@ -98,14 +98,16 @@ describe('bulk recipient eligibility', () => {
     }
   }, 60_000);
 
-  it('returns structured details and writes nothing when a Member has no reviewer', async () => {
+  it('returns structured details and writes nothing when a reviewer is ineligible', async () => {
     const client = requirePrisma(prisma);
     const testFixture = requireFixture(fixture);
     const bulkService = requireService(service);
 
-    // Detach one Member: the active Member now has no Team Admin reviewer.
-    await client.teamMember.deleteMany({
-      where: { memberId: testFixture.memberSecondId },
+    // Deactivate the Team Admin: both Members lose their reviewer. The Admin
+    // recipient keeps the creating Super Admin, so the batch still blocks.
+    await client.user.update({
+      where: { id: testFixture.adminId },
+      data: { status: UserStatus.INACTIVE },
     });
     const before = await scopedCounts(client, testFixture);
 
@@ -125,15 +127,28 @@ describe('bulk recipient eligibility', () => {
     expect(rejected.response.details).toMatchObject({
       scope: TaskBatchScope.GLOBAL,
       reason: 'MEMBER_WITHOUT_ACTIVE_REVIEWER',
-      counts: { admins: 1, members: 2, eligible: 2, blocked: 1 },
-    });
-    expect(rejected.response.details.blocked).toEqual([
-      {
-        id: await publicIdOf(client, testFixture.memberSecondId),
-        reason: 'NO_TEAM_MEMBERSHIP',
-        teamId: null,
+      counts: {
+        admins: 0,
+        members: 2,
+        teamlessMembers: 0,
+        eligible: 0,
+        blocked: 2,
       },
-    ]);
+    });
+    expect(rejected.response.details.blocked).toEqual(
+      expect.arrayContaining([
+        {
+          id: await publicIdOf(client, testFixture.memberValidId),
+          reason: 'TEAM_ADMIN_INACTIVE',
+          teamId: testFixture.teamPublicId,
+        },
+        {
+          id: await publicIdOf(client, testFixture.memberSecondId),
+          reason: 'TEAM_ADMIN_INACTIVE',
+          teamId: testFixture.teamPublicId,
+        },
+      ]),
+    );
 
     const after = await scopedCounts(client, testFixture);
     expect(after).toEqual(before);
@@ -151,8 +166,12 @@ describe('bulk recipient eligibility', () => {
     const testFixture = requireFixture(fixture);
     const bulkService = requireService(service);
 
-    await bulkService.previewBulkRecipients(TaskBatchScope.GLOBAL);
     await bulkService.previewBulkRecipients(
+      superAdminViewer(testFixture),
+      TaskBatchScope.GLOBAL,
+    );
+    await bulkService.previewBulkRecipients(
+      superAdminViewer(testFixture),
       TaskBatchScope.TEAM,
       testFixture.teamPublicId,
     );
@@ -167,6 +186,7 @@ describe('bulk recipient eligibility', () => {
     });
 
     const preview = await bulkService.previewBulkRecipients(
+      superAdminViewer(testFixture),
       TaskBatchScope.GLOBAL,
     );
     expect(preview.team).toBeNull();
@@ -174,23 +194,38 @@ describe('bulk recipient eligibility', () => {
     expect(preview.eligibility.counts).toMatchObject({
       admins: 1,
       members: 2,
+      teamlessMembers: 0,
       blocked: 0,
     });
+    expect(preview.reviewers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: UserRole.SUPER_ADMIN,
+          recipientCount: 1,
+        }),
+        expect.objectContaining({
+          role: UserRole.ADMIN,
+          recipientCount: 2,
+        }),
+      ]),
+    );
   }, 60_000);
 
-  it('revalidates after a recipient changes between preview and create', async () => {
+  it('revalidates after a reviewer changes between preview and create', async () => {
     const client = requirePrisma(prisma);
     const testFixture = requireFixture(fixture);
     const bulkService = requireService(service);
 
     const preview = await bulkService.previewBulkRecipients(
+      superAdminViewer(testFixture),
       TaskBatchScope.GLOBAL,
     );
     expect(preview.eligibility.status).toBe('ELIGIBLE');
 
     // A concurrent change lands after the preview answered.
-    await client.teamMember.deleteMany({
-      where: { memberId: testFixture.memberValidId },
+    await client.user.update({
+      where: { id: testFixture.adminId },
+      data: { status: UserStatus.INACTIVE },
     });
 
     const rejected = await rejectBulk(
@@ -204,7 +239,7 @@ describe('bulk recipient eligibility', () => {
     expect(rejected.response.details.reason).toBe(
       'MEMBER_WITHOUT_ACTIVE_REVIEWER',
     );
-    expect(rejected.response.details.blocked).toHaveLength(1);
+    expect(rejected.response.details.blocked).toHaveLength(2);
     expect(await scopedCounts(client, testFixture)).toMatchObject({
       batches: 0,
       tasks: 0,
@@ -278,8 +313,9 @@ describe('bulk recipient eligibility', () => {
     });
 
     // Break eligibility, then make the next occurrence due.
-    await client.teamMember.deleteMany({
-      where: { memberId: testFixture.memberSecondId },
+    await client.user.update({
+      where: { id: testFixture.adminId },
+      data: { status: UserStatus.INACTIVE },
     });
     await client.taskBatchRecurrence.update({
       where: { id: recurrence.id },
@@ -309,12 +345,10 @@ describe('bulk recipient eligibility', () => {
       }),
     ).toBe(3);
 
-    // Repair the recipient configuration; the same occurrence now generates.
-    await client.teamMember.create({
-      data: {
-        teamId: testFixture.teamId,
-        memberId: testFixture.memberSecondId,
-      },
+    // Repair the reviewer configuration; the same occurrence now generates.
+    await client.user.update({
+      where: { id: testFixture.adminId },
+      data: { status: UserStatus.ACTIVE },
     });
 
     await expect(

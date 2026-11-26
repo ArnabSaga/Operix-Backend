@@ -17,14 +17,27 @@ import {
 const jestApi = import.meta.jest;
 const dueAt = new Date('2099-01-01T09:00:00.000Z');
 
-const viewer: OperixViewer = {
+const superAdminViewer: OperixViewer = {
   userId: 'chief-db',
   role: UserRole.SUPER_ADMIN,
   status: UserStatus.ACTIVE,
   scope: { type: 'GLOBAL' },
 };
 
+const adminViewer: OperixViewer = {
+  userId: 'admin-db',
+  role: UserRole.ADMIN,
+  status: UserStatus.ACTIVE,
+  scope: { type: 'ADMIN', teamIds: ['team-db'] },
+};
+
 interface TeamAdminFixture {
+  id: string;
+  role: UserRole;
+  status: UserStatus;
+}
+
+interface UserFixture {
   id: string;
   role: UserRole;
   status: UserStatus;
@@ -63,16 +76,100 @@ function recipient(
   };
 }
 
-function createHarness(recipients: ReturnType<typeof recipient>[]) {
+interface HarnessOptions {
+  actor?: UserFixture | null;
+  independentSuperAdmin?: UserFixture | null;
+  team?: ReturnType<typeof teamFixture> | null;
+  /** When true, reviewer lock revalidation reports the given inactive users. */
+  inactiveLockUsers?: string[];
+}
+
+function createHarness(
+  recipients: ReturnType<typeof recipient>[],
+  options: HarnessOptions = {},
+) {
   let taskNumber = 0;
+  const actor =
+    options.actor === undefined
+      ? {
+          id: 'chief-db',
+          role: UserRole.SUPER_ADMIN,
+          status: UserStatus.ACTIVE,
+        }
+      : options.actor;
+  const independentSuperAdmin =
+    options.independentSuperAdmin === undefined
+      ? {
+          id: 'chief-2-db',
+          role: UserRole.SUPER_ADMIN,
+          status: UserStatus.ACTIVE,
+        }
+      : options.independentSuperAdmin;
+  const batchTeam = options.team === undefined ? teamFixture() : options.team;
+  const inactiveLockUsers = new Set(options.inactiveLockUsers ?? []);
+
+  const userPool = new Map<string, UserFixture>();
+  const addUser = (user: UserFixture | null | undefined) => {
+    if (user) userPool.set(user.id, user);
+  };
+  addUser(actor);
+  addUser(independentSuperAdmin);
+  for (const entry of recipients) {
+    addUser({ id: entry.id, role: entry.role, status: UserStatus.ACTIVE });
+    if (entry.teamMembership) {
+      addUser(entry.teamMembership.team.admin);
+    }
+  }
+
   const sendTaskAssignedEmail = jestApi.fn().mockResolvedValue(undefined);
   const tx = {
+    $queryRaw: jestApi.fn().mockResolvedValue([]),
     team: {
-      findFirst: jestApi
-        .fn()
-        .mockResolvedValue({ ...teamFixture(), publicId: 'team-public' }),
+      findFirst: jestApi.fn(
+        (input: { where?: { publicId?: string; adminId?: string } }) => {
+          if (batchTeam === null) return Promise.resolve(null);
+          if (
+            input.where?.adminId !== undefined &&
+            batchTeam.admin.id !== input.where.adminId
+          ) {
+            return Promise.resolve(null);
+          }
+          return Promise.resolve(batchTeam);
+        },
+      ),
+      findUnique: jestApi.fn().mockResolvedValue(batchTeam),
     },
-    user: { findMany: jestApi.fn().mockResolvedValue(recipients) },
+    user: {
+      findFirst: jestApi.fn(
+        (input: {
+          where?: { id?: string | { not?: string }; role?: UserRole };
+        }) => {
+          if (typeof input.where?.id === 'string') {
+            return Promise.resolve(actor?.id === input.where.id ? actor : null);
+          }
+          if (input.where?.role === UserRole.SUPER_ADMIN) {
+            return Promise.resolve(independentSuperAdmin);
+          }
+          return Promise.resolve(null);
+        },
+      ),
+      findMany: jestApi.fn((input: { where?: { id?: { in?: string[] } } }) => {
+        const ids = input.where?.id?.in;
+        if (ids) {
+          return Promise.resolve(
+            ids
+              .map((id) => userPool.get(id))
+              .filter((user): user is UserFixture => user !== undefined)
+              .map((user) =>
+                inactiveLockUsers.has(user.id)
+                  ? { ...user, status: UserStatus.INACTIVE }
+                  : user,
+              ),
+          );
+        }
+        return Promise.resolve(recipients);
+      }),
+    },
     taskCategory: { findUnique: jestApi.fn() },
     taskBatch: {
       create: jestApi.fn().mockResolvedValue({
@@ -153,7 +250,7 @@ describe('TaskBulkService', () => {
     ]);
 
     await expect(
-      service.createBulkTask(viewer, {
+      service.createBulkTask(superAdminViewer, {
         title: 'Complete annual compliance review',
         dueAt,
         scope: TaskBatchScope.GLOBAL,
@@ -191,11 +288,125 @@ describe('TaskBulkService', () => {
     expect(sendTaskAssignedEmail).toHaveBeenCalledTimes(2);
   });
 
+  it('includes Teamless Global Members with the creating Super Admin reviewer', async () => {
+    const { service, tx } = createHarness([
+      recipient(UserRole.MEMBER, 'teamless-member-db', null),
+    ]);
+
+    await expect(
+      service.createBulkTask(superAdminViewer, {
+        title: 'Organization policy acknowledgement',
+        dueAt,
+        scope: TaskBatchScope.GLOBAL,
+      }),
+    ).resolves.toMatchObject({ createdTasks: 1, recipients: { members: 1 } });
+
+    expect(tx.task.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          reviewerUserId: 'chief-db',
+          teamId: null,
+        }) as object,
+      }),
+    );
+  });
+
+  it('assigns the responsible Admin an independent Super Admin reviewer', async () => {
+    const team = teamFixture();
+    const { service, tx } = createHarness(
+      [
+        recipient(UserRole.ADMIN, 'admin-db'),
+        recipient(UserRole.MEMBER, 'member-db', team),
+      ],
+      {
+        actor: {
+          id: 'admin-db',
+          role: UserRole.ADMIN,
+          status: UserStatus.ACTIVE,
+        },
+        team,
+      },
+    );
+
+    await service.createBulkTask(adminViewer, {
+      title: 'Team operations check',
+      dueAt,
+      scope: TaskBatchScope.TEAM,
+      teamId: 'team-public',
+    });
+
+    expect(tx.task.create).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        data: expect.objectContaining({
+          reviewerUserId: 'chief-2-db',
+          teamId: null,
+        }) as object,
+      }),
+    );
+    expect(tx.task.create).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        data: expect.objectContaining({
+          reviewerUserId: 'admin-db',
+          teamId: 'team-db',
+        }) as object,
+      }),
+    );
+  });
+
+  it('blocks an Admin batch when no independent Super Admin exists', async () => {
+    const team = teamFixture();
+    const { service, tx } = createHarness(
+      [
+        recipient(UserRole.ADMIN, 'admin-db'),
+        recipient(UserRole.MEMBER, 'member-db', team),
+      ],
+      {
+        actor: {
+          id: 'admin-db',
+          role: UserRole.ADMIN,
+          status: UserStatus.ACTIVE,
+        },
+        team,
+        independentSuperAdmin: null,
+      },
+    );
+
+    await expect(
+      service.createBulkTask(adminViewer, {
+        title: 'Team operations check',
+        dueAt,
+        scope: TaskBatchScope.TEAM,
+        teamId: 'team-public',
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.CONFLICT,
+      response: {
+        code: TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
+        message:
+          'Every recipient needs an independent reviewer, but no other active Super Admin is available.',
+        details: {
+          reason: 'INDEPENDENT_REVIEWER_UNAVAILABLE',
+          blocked: [
+            {
+              id: 'admin-db-public',
+              reason: 'NO_INDEPENDENT_REVIEWER',
+              teamId: null,
+            },
+          ],
+        },
+      },
+    });
+    expect(tx.taskBatch.create).not.toHaveBeenCalled();
+    expect(tx.task.create).not.toHaveBeenCalled();
+  });
+
   it('reports NO_ACTIVE_RECIPIENTS without writing anything', async () => {
     const { service, tx } = createHarness([]);
 
     await expect(
-      service.createBulkTask(viewer, {
+      service.createBulkTask(superAdminViewer, {
         title: 'Complete annual compliance review',
         dueAt,
         scope: TaskBatchScope.GLOBAL,
@@ -209,7 +420,13 @@ describe('TaskBulkService', () => {
           scope: TaskBatchScope.GLOBAL,
           reason: 'NO_ACTIVE_RECIPIENTS',
           teamId: null,
-          counts: { admins: 0, members: 0, eligible: 0, blocked: 0 },
+          counts: {
+            admins: 0,
+            members: 0,
+            teamlessMembers: 0,
+            eligible: 0,
+            blocked: 0,
+          },
           blocked: [],
           blockedTruncated: false,
         },
@@ -219,39 +436,6 @@ describe('TaskBulkService', () => {
     expect(tx.taskBatch.create).not.toHaveBeenCalled();
     expect(tx.task.create).not.toHaveBeenCalled();
     expect(tx.taskBatchRecurrence.create).not.toHaveBeenCalled();
-  });
-
-  it('reports a Member with no Team membership by public UUID only', async () => {
-    const { service, tx } = createHarness([
-      recipient(UserRole.MEMBER, 'member-db', null),
-    ]);
-
-    await expect(
-      service.createBulkTask(viewer, {
-        title: 'Complete annual compliance review',
-        dueAt,
-        scope: TaskBatchScope.GLOBAL,
-      }),
-    ).rejects.toMatchObject({
-      status: HttpStatus.CONFLICT,
-      response: {
-        code: TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
-        message: 'Every active Member must have an active Team Admin reviewer.',
-        details: {
-          reason: 'MEMBER_WITHOUT_ACTIVE_REVIEWER',
-          counts: { admins: 0, members: 1, eligible: 0, blocked: 1 },
-          blocked: [
-            {
-              id: 'member-db-public',
-              reason: 'NO_TEAM_MEMBERSHIP',
-              teamId: null,
-            },
-          ],
-        },
-      },
-    });
-    expect(tx.taskBatch.create).not.toHaveBeenCalled();
-    expect(tx.task.create).not.toHaveBeenCalled();
   });
 
   it('reports an inactive Team Admin reviewer', async () => {
@@ -268,7 +452,7 @@ describe('TaskBulkService', () => {
     ]);
 
     await expect(
-      service.createBulkTask(viewer, {
+      service.createBulkTask(superAdminViewer, {
         title: 'Complete annual compliance review',
         dueAt,
         scope: TaskBatchScope.GLOBAL,
@@ -277,6 +461,11 @@ describe('TaskBulkService', () => {
       response: {
         details: {
           reason: 'MEMBER_WITHOUT_ACTIVE_REVIEWER',
+          counts: expect.objectContaining({
+            members: 1,
+            teamlessMembers: 0,
+            blocked: 1,
+          }) as object,
           blocked: [
             {
               id: 'member-db-public',
@@ -303,7 +492,7 @@ describe('TaskBulkService', () => {
     ]);
 
     await expect(
-      service.createBulkTask(viewer, {
+      service.createBulkTask(superAdminViewer, {
         title: 'Complete annual compliance review',
         dueAt,
         scope: TaskBatchScope.GLOBAL,
@@ -327,11 +516,19 @@ describe('TaskBulkService', () => {
     const { service, tx } = createHarness([
       recipient(UserRole.ADMIN, 'admin-db'),
       recipient(UserRole.MEMBER, 'valid-member-db'),
-      recipient(UserRole.MEMBER, 'orphan-member-db', null),
+      recipient(
+        UserRole.MEMBER,
+        'invalid-member-db',
+        teamFixture({
+          id: 'inactive-admin-db',
+          role: UserRole.ADMIN,
+          status: UserStatus.INACTIVE,
+        }),
+      ),
     ]);
 
     await expect(
-      service.createBulkTask(viewer, {
+      service.createBulkTask(superAdminViewer, {
         title: 'Mixed recipient batch',
         dueAt,
         scope: TaskBatchScope.GLOBAL,
@@ -341,12 +538,18 @@ describe('TaskBulkService', () => {
       response: {
         code: TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
         details: {
-          counts: { admins: 1, members: 2, eligible: 2, blocked: 1 },
+          counts: {
+            admins: 1,
+            members: 2,
+            teamlessMembers: 0,
+            eligible: 2,
+            blocked: 1,
+          },
           blocked: [
             {
-              id: 'orphan-member-db-public',
-              reason: 'NO_TEAM_MEMBERSHIP',
-              teamId: null,
+              id: 'invalid-member-db-public',
+              reason: 'TEAM_ADMIN_INACTIVE',
+              teamId: 'team-public',
             },
           ],
         },
@@ -363,7 +566,15 @@ describe('TaskBulkService', () => {
 
   it('bounds the blocked recipient list while keeping the full count', async () => {
     const blockedMembers = Array.from({ length: 12 }, (_, index) =>
-      recipient(UserRole.MEMBER, `orphan-${index}`, null),
+      recipient(
+        UserRole.MEMBER,
+        `blocked-${index}`,
+        teamFixture({
+          id: `inactive-admin-${index}`,
+          role: UserRole.ADMIN,
+          status: UserStatus.INACTIVE,
+        }),
+      ),
     );
     const { service, tx } = createHarness([
       recipient(UserRole.ADMIN, 'admin-db'),
@@ -374,7 +585,7 @@ describe('TaskBulkService', () => {
       | { counts: unknown; blocked: unknown[]; blockedTruncated: boolean }
       | undefined;
     try {
-      await service.createBulkTask(viewer, {
+      await service.createBulkTask(superAdminViewer, {
         title: 'Complete annual compliance review',
         dueAt,
         scope: TaskBatchScope.GLOBAL,
@@ -385,7 +596,13 @@ describe('TaskBulkService', () => {
     }
 
     expect(details).toMatchObject({
-      counts: { admins: 1, members: 12, eligible: 1, blocked: 12 },
+      counts: {
+        admins: 1,
+        members: 12,
+        teamlessMembers: 0,
+        eligible: 1,
+        blocked: 12,
+      },
       blockedTruncated: true,
     });
     expect(details?.blocked).toHaveLength(10);
@@ -393,22 +610,18 @@ describe('TaskBulkService', () => {
   });
 
   it('rejects a Team whose Admin is inactive before writing', async () => {
-    const { service, tx } = createHarness([
-      recipient(UserRole.ADMIN, 'admin-db'),
-    ]);
-    tx.team.findFirst.mockResolvedValue({
-      id: 'team-db',
-      publicId: 'team-public',
-      name: 'Team DB',
-      admin: {
-        id: 'admin-db',
-        role: UserRole.ADMIN,
-        status: UserStatus.INACTIVE,
-      },
+    const inactiveTeam = teamFixture({
+      id: 'inactive-admin-db',
+      role: UserRole.ADMIN,
+      status: UserStatus.INACTIVE,
     });
+    const { service, tx } = createHarness(
+      [recipient(UserRole.ADMIN, 'inactive-admin-db')],
+      { team: inactiveTeam },
+    );
 
     await expect(
-      service.createBulkTask(viewer, {
+      service.createBulkTask(superAdminViewer, {
         title: 'Team operations check',
         dueAt,
         scope: TaskBatchScope.TEAM,
@@ -426,16 +639,47 @@ describe('TaskBulkService', () => {
         },
       },
     });
-    expect(tx.user.findMany).not.toHaveBeenCalled();
     expect(tx.taskBatch.create).not.toHaveBeenCalled();
   });
 
-  it('rejects a Team that does not exist with TEAM_UNAVAILABLE', async () => {
-    const { service, tx } = createHarness([]);
-    tx.team.findFirst.mockResolvedValue(null);
+  it('masks a Team the Admin does not administer as TEAM_UNAVAILABLE', async () => {
+    const foreignTeam = teamFixture({
+      id: 'other-admin-db',
+      role: UserRole.ADMIN,
+      status: UserStatus.ACTIVE,
+    });
+    const { service, tx } = createHarness([], {
+      actor: {
+        id: 'admin-db',
+        role: UserRole.ADMIN,
+        status: UserStatus.ACTIVE,
+      },
+      team: foreignTeam,
+    });
 
     await expect(
-      service.createBulkTask(viewer, {
+      service.createBulkTask(adminViewer, {
+        title: 'Team operations check',
+        dueAt,
+        scope: TaskBatchScope.TEAM,
+        teamId: 'team-public',
+      }),
+    ).rejects.toMatchObject({
+      response: {
+        code: TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
+        message: 'The selected Team is unavailable.',
+        details: { reason: 'TEAM_UNAVAILABLE', teamId: 'team-public' },
+      },
+    });
+    expect(tx.taskBatch.create).not.toHaveBeenCalled();
+    expect(tx.user.findMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a Team that does not exist with TEAM_UNAVAILABLE', async () => {
+    const { service, tx } = createHarness([], { team: null });
+
+    await expect(
+      service.createBulkTask(superAdminViewer, {
         title: 'Team operations check',
         dueAt,
         scope: TaskBatchScope.TEAM,
@@ -451,6 +695,81 @@ describe('TaskBulkService', () => {
     expect(tx.taskBatch.create).not.toHaveBeenCalled();
   });
 
+  it('forbids an Admin Global batch and an Admin recurring batch', async () => {
+    const { service, tx } = createHarness([]);
+
+    await expect(
+      service.createBulkTask(adminViewer, {
+        title: 'Global Admin batch',
+        dueAt,
+        scope: TaskBatchScope.GLOBAL,
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.FORBIDDEN,
+      response: { code: 'FORBIDDEN' },
+    });
+
+    await expect(
+      service.createBulkTask(adminViewer, {
+        title: 'Recurring Admin batch',
+        dueAt,
+        scope: TaskBatchScope.TEAM,
+        teamId: 'team-public',
+        recurrence: { frequency: TaskRecurrenceFrequency.WEEKLY },
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.FORBIDDEN,
+      response: { code: 'FORBIDDEN' },
+    });
+    expect(tx.taskBatch.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses to write when a selected reviewer is deactivated during creation', async () => {
+    const team = teamFixture();
+    const { service, tx } = createHarness(
+      [
+        recipient(UserRole.ADMIN, 'admin-db'),
+        recipient(UserRole.MEMBER, 'member-db', team),
+      ],
+      {
+        actor: {
+          id: 'admin-db',
+          role: UserRole.ADMIN,
+          status: UserStatus.ACTIVE,
+        },
+        team,
+        inactiveLockUsers: ['chief-2-db'],
+      },
+    );
+
+    await expect(
+      service.createBulkTask(adminViewer, {
+        title: 'Team operations check',
+        dueAt,
+        scope: TaskBatchScope.TEAM,
+        teamId: 'team-public',
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.CONFLICT,
+      response: {
+        code: TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
+        message: 'Every recipient needs an active independent reviewer.',
+        details: {
+          reason: 'INDEPENDENT_REVIEWER_UNAVAILABLE',
+          blocked: [
+            {
+              id: 'admin-db-public',
+              reason: 'NO_INDEPENDENT_REVIEWER',
+              teamId: null,
+            },
+          ],
+        },
+      },
+    });
+    expect(tx.taskBatch.create).not.toHaveBeenCalled();
+    expect(tx.task.create).not.toHaveBeenCalled();
+  });
+
   it('keeps the missing category failure unchanged', async () => {
     const { service, tx } = createHarness([
       recipient(UserRole.ADMIN, 'admin-db'),
@@ -458,7 +777,7 @@ describe('TaskBulkService', () => {
     tx.taskCategory.findUnique.mockResolvedValue(null);
 
     await expect(
-      service.createBulkTask(viewer, {
+      service.createBulkTask(superAdminViewer, {
         title: 'Categorised batch',
         dueAt,
         scope: TaskBatchScope.GLOBAL,
@@ -477,11 +796,19 @@ describe('TaskBulkService', () => {
 
   it('validates a weekly recurrence before persisting the series', async () => {
     const { service, tx } = createHarness([
-      recipient(UserRole.MEMBER, 'orphan-member-db', null),
+      recipient(
+        UserRole.MEMBER,
+        'member-db',
+        teamFixture({
+          id: 'inactive-admin-db',
+          role: UserRole.ADMIN,
+          status: UserStatus.INACTIVE,
+        }),
+      ),
     ]);
 
     await rejectionOf(
-      service.createBulkTask(viewer, {
+      service.createBulkTask(superAdminViewer, {
         title: 'Weekly operations check',
         dueAt,
         scope: TaskBatchScope.GLOBAL,
@@ -500,7 +827,7 @@ describe('TaskBulkService', () => {
       recipient(UserRole.ADMIN, 'admin-db'),
     ]);
 
-    await service.createBulkTask(viewer, {
+    await service.createBulkTask(superAdminViewer, {
       title: 'Weekly operations check',
       dueAt,
       scope: TaskBatchScope.GLOBAL,
@@ -536,7 +863,7 @@ describe('TaskBulkService', () => {
       recipient(UserRole.MEMBER, 'member-db'),
     ]);
 
-    await service.createBulkTask(viewer, {
+    await service.createBulkTask(superAdminViewer, {
       title: 'Team operations check',
       dueAt,
       scope: TaskBatchScope.TEAM,
@@ -575,12 +902,36 @@ describe('TaskBulkService', () => {
       ),
     ).resolves.toBe('generated');
 
-    expect(tx.user.findMany).toHaveBeenCalledTimes(1);
     expect(tx.task.create).toHaveBeenCalledTimes(2);
     expect(tx.taskBatchRecurrence.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           nextOccurrenceAt: new Date('2099-01-15T09:00:00.000Z'),
+        }) as object,
+      }),
+    );
+  });
+
+  it('gives a Teamless Member the creator reviewer on a recurring occurrence', async () => {
+    const { service, tx } = createHarness([
+      recipient(UserRole.MEMBER, 'teamless-member-db', null),
+    ]);
+    tx.taskBatchRecurrence.findUnique.mockResolvedValue(
+      recurringTemplate(new Date('2099-01-08T09:00:00.000Z')),
+    );
+
+    await expect(
+      service.reconcileRecurrence(
+        'recurrence-db',
+        new Date('2099-01-08T09:01:00.000Z'),
+      ),
+    ).resolves.toBe('generated');
+
+    expect(tx.task.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          reviewerUserId: 'chief-db',
+          teamId: null,
         }) as object,
       }),
     );
@@ -635,7 +986,15 @@ describe('TaskBulkService', () => {
 
   it('blocks a Global occurrence when recipients become invalid, then recovers', async () => {
     const { service, tx } = createHarness([
-      recipient(UserRole.MEMBER, 'orphan-member-db', null),
+      recipient(
+        UserRole.MEMBER,
+        'member-db',
+        teamFixture({
+          id: 'inactive-admin-db',
+          role: UserRole.ADMIN,
+          status: UserStatus.INACTIVE,
+        }),
+      ),
     ]);
     tx.taskBatchRecurrence.findUnique.mockResolvedValue(
       recurringTemplate(new Date('2099-01-08T09:00:00.000Z')),
@@ -684,17 +1043,25 @@ describe('TaskBulkService.previewBulkRecipients', () => {
     const { service, tx, transactionMock } = createHarness([]);
 
     await expect(
-      service.previewBulkRecipients(TaskBatchScope.GLOBAL),
+      service.previewBulkRecipients(superAdminViewer, TaskBatchScope.GLOBAL),
     ).resolves.toEqual({
       scope: TaskBatchScope.GLOBAL,
       team: null,
       eligibility: {
         status: 'BLOCKED',
         reason: 'NO_ACTIVE_RECIPIENTS',
-        counts: { admins: 0, members: 0, eligible: 0, blocked: 0 },
+        counts: {
+          admins: 0,
+          members: 0,
+          teamlessMembers: 0,
+          eligible: 0,
+          blocked: 0,
+        },
         blocked: [],
         blockedTruncated: false,
       },
+      reviewers: [],
+      reviewersTruncated: false,
     });
 
     expect(transactionMock).not.toHaveBeenCalled();
@@ -704,91 +1071,185 @@ describe('TaskBulkService.previewBulkRecipients', () => {
     expect(tx.notification.create).not.toHaveBeenCalled();
   });
 
-  it('returns counts for a valid Global preview', async () => {
+  it('returns counts and reviewer identities for a valid Global preview', async () => {
     const { service, transactionMock } = createHarness([
       recipient(UserRole.ADMIN, 'admin-db'),
       recipient(UserRole.MEMBER, 'member-db'),
+      recipient(UserRole.MEMBER, 'teamless-member-db', null),
     ]);
 
     await expect(
-      service.previewBulkRecipients(TaskBatchScope.GLOBAL),
+      service.previewBulkRecipients(superAdminViewer, TaskBatchScope.GLOBAL),
     ).resolves.toEqual({
       scope: TaskBatchScope.GLOBAL,
       team: null,
       eligibility: {
         status: 'ELIGIBLE',
         reason: null,
-        counts: { admins: 1, members: 1, eligible: 2, blocked: 0 },
+        counts: {
+          admins: 1,
+          members: 2,
+          teamlessMembers: 1,
+          eligible: 3,
+          blocked: 0,
+        },
         blocked: [],
         blockedTruncated: false,
       },
+      reviewers: [
+        { id: 'chief-db', role: UserRole.SUPER_ADMIN, recipientCount: 2 },
+        { id: 'admin-db', role: UserRole.ADMIN, recipientCount: 1 },
+      ],
+      reviewersTruncated: false,
     });
     expect(transactionMock).not.toHaveBeenCalled();
   });
 
   it('reports a Team without an active Admin without throwing', async () => {
-    const { service, tx } = createHarness([]);
-    tx.team.findFirst.mockResolvedValue({
-      id: 'team-db',
-      publicId: 'team-public',
-      name: 'Team DB',
-      admin: {
-        id: 'admin-db',
+    const { service, tx } = createHarness([], {
+      team: teamFixture({
+        id: 'inactive-admin-db',
         role: UserRole.ADMIN,
         status: UserStatus.INACTIVE,
-      },
+      }),
     });
 
     await expect(
-      service.previewBulkRecipients(TaskBatchScope.TEAM, 'team-public'),
-    ).resolves.toEqual({
+      service.previewBulkRecipients(
+        superAdminViewer,
+        TaskBatchScope.TEAM,
+        'team-public',
+      ),
+    ).resolves.toMatchObject({
       scope: TaskBatchScope.TEAM,
       team: { id: 'team-public', name: 'Team DB' },
       eligibility: {
         status: 'BLOCKED',
         reason: 'TEAM_WITHOUT_ACTIVE_ADMIN',
-        counts: { admins: 0, members: 0, eligible: 0, blocked: 0 },
-        blocked: [],
-        blockedTruncated: false,
+        counts: expect.objectContaining({ teamlessMembers: 0 }) as object,
       },
+      reviewers: [],
     });
     expect(tx.user.findMany).not.toHaveBeenCalled();
   });
 
   it('reports an unavailable Team without throwing', async () => {
-    const { service, tx } = createHarness([]);
-    tx.team.findFirst.mockResolvedValue(null);
+    const { service } = createHarness([], { team: null });
 
     await expect(
-      service.previewBulkRecipients(TaskBatchScope.TEAM, 'team-missing'),
+      service.previewBulkRecipients(
+        superAdminViewer,
+        TaskBatchScope.TEAM,
+        'team-missing',
+      ),
     ).resolves.toEqual({
       scope: TaskBatchScope.TEAM,
       team: null,
       eligibility: {
         status: 'BLOCKED',
         reason: 'TEAM_UNAVAILABLE',
-        counts: { admins: 0, members: 0, eligible: 0, blocked: 0 },
+        counts: {
+          admins: 0,
+          members: 0,
+          teamlessMembers: 0,
+          eligible: 0,
+          blocked: 0,
+        },
         blocked: [],
         blockedTruncated: false,
       },
+      reviewers: [],
+      reviewersTruncated: false,
     });
   });
 
-  it('counts the Team Admin and Members for a valid Team preview', async () => {
-    const { service } = createHarness([
-      recipient(UserRole.ADMIN, 'admin-db'),
-      recipient(UserRole.MEMBER, 'member-db'),
-    ]);
+  it('masks a foreign Team from an Admin preview without any identities', async () => {
+    const { service, tx } = createHarness(
+      [recipient(UserRole.ADMIN, 'admin-db')],
+      {
+        actor: {
+          id: 'admin-db',
+          role: UserRole.ADMIN,
+          status: UserStatus.ACTIVE,
+        },
+        team: teamFixture({
+          id: 'other-admin-db',
+          role: UserRole.ADMIN,
+          status: UserStatus.ACTIVE,
+        }),
+      },
+    );
 
     await expect(
-      service.previewBulkRecipients(TaskBatchScope.TEAM, 'team-public'),
+      service.previewBulkRecipients(
+        adminViewer,
+        TaskBatchScope.TEAM,
+        'team-public',
+      ),
+    ).resolves.toMatchObject({
+      scope: TaskBatchScope.TEAM,
+      team: null,
+      eligibility: {
+        status: 'BLOCKED',
+        reason: 'TEAM_UNAVAILABLE',
+        counts: { eligible: 0, blocked: 0 },
+      },
+      reviewers: [],
+    });
+    expect(tx.user.findMany).not.toHaveBeenCalled();
+  });
+
+  it('counts the Team Admin, Members and reviewers for a valid Team preview', async () => {
+    const team = teamFixture();
+    const { service } = createHarness(
+      [
+        recipient(UserRole.ADMIN, 'admin-db'),
+        recipient(UserRole.MEMBER, 'member-db', team),
+      ],
+      {
+        actor: {
+          id: 'admin-db',
+          role: UserRole.ADMIN,
+          status: UserStatus.ACTIVE,
+        },
+        team,
+      },
+    );
+
+    await expect(
+      service.previewBulkRecipients(
+        adminViewer,
+        TaskBatchScope.TEAM,
+        'team-public',
+      ),
     ).resolves.toMatchObject({
       scope: TaskBatchScope.TEAM,
       team: { id: 'team-public', name: 'Team DB' },
       eligibility: {
         status: 'ELIGIBLE',
-        counts: { admins: 1, members: 1, eligible: 2, blocked: 0 },
+        counts: {
+          admins: 1,
+          members: 1,
+          teamlessMembers: 0,
+          eligible: 2,
+          blocked: 0,
+        },
       },
+      reviewers: [
+        { id: 'chief-2-db', role: UserRole.SUPER_ADMIN, recipientCount: 1 },
+        { id: 'admin-db', role: UserRole.ADMIN, recipientCount: 1 },
+      ],
+    });
+  });
+
+  it('forbids an Admin Global preview', async () => {
+    const { service } = createHarness([]);
+
+    await expect(
+      service.previewBulkRecipients(adminViewer, TaskBatchScope.GLOBAL),
+    ).rejects.toMatchObject({
+      status: HttpStatus.FORBIDDEN,
+      response: { code: 'FORBIDDEN' },
     });
   });
 
@@ -796,13 +1257,17 @@ describe('TaskBulkService.previewBulkRecipients', () => {
     const { service } = createHarness([]);
 
     await expect(
-      service.previewBulkRecipients(TaskBatchScope.GLOBAL, 'team-public'),
+      service.previewBulkRecipients(
+        superAdminViewer,
+        TaskBatchScope.GLOBAL,
+        'team-public',
+      ),
     ).rejects.toMatchObject({
       status: HttpStatus.BAD_REQUEST,
       response: { code: 'VALIDATION_ERROR' },
     });
     await expect(
-      service.previewBulkRecipients(TaskBatchScope.TEAM),
+      service.previewBulkRecipients(superAdminViewer, TaskBatchScope.TEAM),
     ).rejects.toMatchObject({
       status: HttpStatus.BAD_REQUEST,
       response: { code: 'VALIDATION_ERROR' },
@@ -821,7 +1286,7 @@ function recurringTemplate(
 ) {
   return {
     id: 'recurrence-db',
-    createdById: viewer.userId,
+    createdById: superAdminViewer.userId,
     scope: TaskBatchScope.GLOBAL,
     teamId: null,
     categoryId: null,

@@ -71,6 +71,103 @@ describe('canMutateTaskAttachments', () => {
     ).toBe(true);
   });
 
+  it('grants a responsible Admin Global-only execution authority', () => {
+    const globalTask = {
+      ...baseTask,
+      scope: TaskScope.GLOBAL,
+      teamId: null,
+      team: null,
+      createdById: 'chief-db',
+      allowSelfClaim: true,
+    };
+    const adminViewer = viewer(UserRole.ADMIN, 'admin-db');
+
+    expect(
+      canMutateTaskAttachments(adminViewer, {
+        ...globalTask,
+        responsibleUserId: 'admin-db',
+      }),
+    ).toBe(true);
+    expect(
+      getTaskAttachmentMutationDecision(adminViewer, {
+        ...globalTask,
+        responsibleUserId: 'admin-db',
+      }),
+    ).toEqual({ allowed: true, authority: 'RESPONSIBLE_ADMIN_GLOBAL' });
+
+    // Claiming GLOBAL work never upgrades the Admin to administrative authority.
+    expect(
+      getTaskAttachmentMutationDecision(adminViewer, {
+        ...globalTask,
+        responsibleUserId: 'member-db',
+      }),
+    ).toEqual({ allowed: false, reason: 'FORBIDDEN' });
+
+    // TEAM responsibility stays out of reach for an Admin.
+    expect(
+      getTaskAttachmentMutationDecision(adminViewer, {
+        ...baseTask,
+        responsibleUserId: 'admin-db',
+      }),
+    ).toEqual({ allowed: false, reason: 'FORBIDDEN' });
+  });
+
+  it('gives a responsible Admin the same Global post-SENT exception as a Member', () => {
+    const sentGlobal = {
+      ...baseTask,
+      scope: TaskScope.GLOBAL,
+      teamId: null,
+      team: null,
+      createdById: 'chief-db',
+      responsibleUserId: 'admin-db',
+      status: TaskStatus.ASSIGNED,
+      distribution: { status: TaskDistributionStatus.SENT },
+    };
+
+    expect(
+      getTaskAttachmentMutationDecision(
+        viewer(UserRole.ADMIN, 'admin-db'),
+        sentGlobal,
+      ),
+    ).toEqual({ allowed: true, authority: 'RESPONSIBLE_ADMIN_GLOBAL' });
+
+    expect(
+      getTaskAttachmentMutationDecision(viewer(UserRole.ADMIN, 'admin-db'), {
+        ...sentGlobal,
+        status: TaskStatus.SUBMITTED,
+      }),
+    ).toEqual({ allowed: false, reason: 'LOCKED' });
+
+    expect(
+      getTaskAttachmentMutationDecision(viewer(UserRole.ADMIN, 'admin-db'), {
+        ...sentGlobal,
+        distribution: { status: TaskDistributionStatus.SENT },
+        scope: TaskScope.INDIVIDUAL,
+      }),
+    ).toEqual({ allowed: false, reason: 'LOCKED' });
+  });
+
+  it('locks a responsible Admin Global attachment after COMPLETED', () => {
+    const completedGlobal = {
+      ...baseTask,
+      scope: TaskScope.GLOBAL,
+      teamId: null,
+      team: null,
+      createdById: 'chief-db',
+      responsibleUserId: 'admin-db',
+      status: TaskStatus.COMPLETED,
+      startedAt: new Date('2026-09-28T10:00:00.000Z'),
+      distribution: null,
+    };
+
+    expect(
+      getTaskAttachmentMutationDecision(
+        viewer(UserRole.ADMIN, 'admin-db'),
+        completedGlobal,
+      ),
+    ).toEqual({ allowed: false, reason: 'LOCKED' });
+  });
+
   it('follows the current Team Admin for a Team bound Task', () => {
     const transferredTask = {
       ...baseTask,
@@ -1026,6 +1123,174 @@ describe('TaskAttachmentService mutation policy', () => {
     ).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
     expect(storage.assertEnabled).not.toHaveBeenCalled();
     expect(tx.taskAttachment.delete).not.toHaveBeenCalled();
+  });
+
+  it('lets a responsible Admin delete their own Global upload', async () => {
+    const tx = {
+      task: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'task-db',
+          scope: TaskScope.GLOBAL,
+          status: TaskStatus.ASSIGNED,
+          startedAt: null,
+          createdById: 'chief-db',
+          teamId: null,
+          team: null,
+          distribution: { status: TaskDistributionStatus.SENT },
+          assignments: [{ responsibleUserId: 'admin-db' }],
+        }),
+      },
+      taskAttachment: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'attachment-db',
+          publicId: '22222222-2222-4222-8222-222222222222',
+          fileId: 'file-db',
+          file: {
+            publicId: '33333333-3333-4333-8333-333333333333',
+            uploadedById: 'admin-db',
+            storageKey: 'private/admin-storage-key',
+          },
+        }),
+        count: jestApi.fn().mockResolvedValue(1),
+        delete: jestApi.fn().mockResolvedValue({}),
+      },
+      submissionAttachment: { count: jestApi.fn().mockResolvedValue(0) },
+      fileAsset: { delete: jestApi.fn().mockResolvedValue({}) },
+      activityLog: { create: jestApi.fn().mockResolvedValue({}) },
+    };
+    const { service, storage } = createService(tx);
+
+    await expect(
+      service.deleteTaskAttachment(
+        viewer(UserRole.ADMIN, 'admin-db'),
+        '11111111-1111-4111-8111-111111111111',
+        '22222222-2222-4222-8222-222222222222',
+      ),
+    ).resolves.toEqual({ id: '22222222-2222-4222-8222-222222222222' });
+    expect(tx.taskAttachment.delete).toHaveBeenCalledTimes(1);
+    expect(tx.fileAsset.delete).toHaveBeenCalledTimes(1);
+    expect(storage.destroy).toHaveBeenCalledWith('private/admin-storage-key');
+  });
+
+  it('denies a responsible Admin deleting another uploader Global attachment', async () => {
+    const tx = {
+      task: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'task-db',
+          scope: TaskScope.GLOBAL,
+          status: TaskStatus.ASSIGNED,
+          startedAt: null,
+          createdById: 'chief-db',
+          teamId: null,
+          team: null,
+          distribution: { status: TaskDistributionStatus.SENT },
+          assignments: [{ responsibleUserId: 'admin-db' }],
+        }),
+      },
+      taskAttachment: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'attachment-db',
+          publicId: '22222222-2222-4222-8222-222222222222',
+          fileId: 'file-db',
+          file: {
+            publicId: '33333333-3333-4333-8333-333333333333',
+            uploadedById: 'member-db',
+            storageKey: 'private/member-storage-key',
+          },
+        }),
+        delete: jestApi.fn(),
+      },
+      submissionAttachment: { count: jestApi.fn() },
+      fileAsset: { delete: jestApi.fn() },
+      activityLog: { create: jestApi.fn() },
+    };
+    const { service, storage } = createService(tx);
+
+    await expect(
+      service.deleteTaskAttachment(
+        viewer(UserRole.ADMIN, 'admin-db'),
+        '11111111-1111-4111-8111-111111111111',
+        '22222222-2222-4222-8222-222222222222',
+      ),
+    ).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+    expect(storage.assertEnabled).not.toHaveBeenCalled();
+    expect(storage.destroy).not.toHaveBeenCalled();
+    expect(tx.taskAttachment.delete).not.toHaveBeenCalled();
+    expect(tx.fileAsset.delete).not.toHaveBeenCalled();
+    expect(tx.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps a responsible Admin Global upload allowed during IN_PROGRESS after SENT', async () => {
+    const validationError = new Error('validation reached');
+    const prisma = {
+      task: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'task-db',
+          scope: TaskScope.GLOBAL,
+          status: TaskStatus.IN_PROGRESS,
+          startedAt: new Date('2026-09-28T00:00:00.000Z'),
+          createdById: 'chief-db',
+          teamId: null,
+          team: null,
+          distribution: { status: TaskDistributionStatus.SENT },
+          assignments: [{ responsibleUserId: 'admin-db' }],
+        }),
+      },
+    } as unknown as PrismaService;
+    const storage = {
+      validateFiles: jestApi.fn().mockRejectedValue(validationError),
+    };
+    const service = new TaskAttachmentService(prisma, storage as never);
+
+    await expect(
+      service.uploadTaskAttachments(
+        viewer(UserRole.ADMIN, 'admin-db'),
+        '11111111-1111-4111-8111-111111111111',
+        [],
+      ),
+    ).rejects.toBe(validationError);
+    expect(storage.validateFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a responsible Admin delete after COMPLETED without touching the attachment', async () => {
+    const tx = {
+      task: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'task-db',
+          scope: TaskScope.GLOBAL,
+          status: TaskStatus.COMPLETED,
+          startedAt: new Date('2026-09-28T10:00:00.000Z'),
+          createdById: 'chief-db',
+          teamId: null,
+          team: null,
+          distribution: null,
+          assignments: [{ responsibleUserId: 'admin-db' }],
+        }),
+      },
+      taskAttachment: {
+        findFirst: jestApi.fn(),
+        delete: jestApi.fn(),
+      },
+      fileAsset: { delete: jestApi.fn() },
+    };
+    const { service, storage } = createService(tx);
+
+    await expect(
+      service.deleteTaskAttachment(
+        viewer(UserRole.ADMIN, 'admin-db'),
+        '11111111-1111-4111-8111-111111111111',
+        '22222222-2222-4222-8222-222222222222',
+      ),
+    ).rejects.toMatchObject({
+      status: HttpStatus.CONFLICT,
+      response: { code: TASK_ERROR_CODE.TASK_ATTACHMENTS_NOT_EDITABLE },
+    });
+
+    expect(tx.taskAttachment.findFirst).not.toHaveBeenCalled();
+    expect(tx.taskAttachment.delete).not.toHaveBeenCalled();
+    expect(tx.fileAsset.delete).not.toHaveBeenCalled();
+    expect(storage.destroy).not.toHaveBeenCalled();
+    expect(storage.assertEnabled).not.toHaveBeenCalled();
   });
 
   it('locks an authorized actor once the Task is SUBMITTED, before attachment lookup', async () => {

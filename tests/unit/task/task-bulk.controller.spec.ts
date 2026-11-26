@@ -38,11 +38,11 @@ describe('TaskBulkController routing metadata', () => {
     );
   });
 
-  it('restricts both bulk commands to Super Admin', () => {
+  it('allows both bulk commands only to Super Admins and Admins', () => {
     for (const method of [preview, create]) {
       expect(
         Reflect.getMetadata(OPERIX_REQUIRED_ROLES_METADATA_KEY, method),
-      ).toEqual([UserRole.SUPER_ADMIN]);
+      ).toEqual([UserRole.SUPER_ADMIN, UserRole.ADMIN]);
     }
   });
 });

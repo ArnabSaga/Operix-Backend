@@ -43,6 +43,7 @@ const activityMetadataAllowlist: Record<string, ReadonlySet<string>> = {
   TASK_SELF_CLAIM_ENABLED: new Set([]),
   TASK_SELF_CLAIM_DISABLED: new Set([]),
   TASK_CLAIMED: new Set([]),
+  TASK_RELEASED: new Set([]),
   TASK_UPDATED: new Set(['changedFields']),
   TASK_SUBMITTED: new Set(['version']),
   TASK_RESUBMITTED: new Set(['version']),
