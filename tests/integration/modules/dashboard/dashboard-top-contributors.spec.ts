@@ -813,24 +813,39 @@ describe('Dashboard top contributors (UI-D05-C3-B2)', () => {
   });
 
   it('uses one captured timestamp for context.asOf and the exclusive window end', async () => {
-    const { clients, referenceWindow } = requireHarness();
-    const body = bodyOf(
-      await clients.chief.get(TOP_CONTRIBUTORS_PATH).expect(200),
+    const { clients, service, authService, ids, referenceWindow } =
+      requireHarness();
+
+    // Date semantics are asserted on the service result, because HTTP
+    // serializes Date fields to ISO strings.
+    const serviceBody = await service.getTopContributors(
+      await authService.getViewer(ids.chief),
     );
 
-    expect(body.window.endExclusive.getTime()).toBe(
-      body.context.asOf.getTime(),
+    expect(serviceBody.window.endExclusive.getTime()).toBe(
+      serviceBody.context.asOf.getTime(),
     );
-    expect(body.window.start.toISOString()).toBe(
+    expect(serviceBody.window.start.toISOString()).toBe(
       startOfZonedTrendWindow(
-        body.window.days,
-        body.context.asOf,
+        serviceBody.window.days,
+        serviceBody.context.asOf,
         businessTimezone,
       ).toISOString(),
     );
+
+    // The HTTP payload carries the same instants as ISO strings.
+    const body = bodyOf(
+      await clients.chief.get(TOP_CONTRIBUTORS_PATH).expect(200),
+    );
+    expect(new Date(body.window.endExclusive).getTime()).toBe(
+      new Date(body.context.asOf).getTime(),
+    );
+    expect(new Date(body.window.start).getTime()).toBe(
+      serviceBody.window.start.getTime(),
+    );
     // The Dhaka 30-day window starts at a local midnight, not UTC midnight.
-    expect(body.window.start.toISOString()).toBe(
-      referenceWindow.start.toISOString(),
+    expect(serviceBody.window.start.getTime()).toBe(
+      referenceWindow.start.getTime(),
     );
   });
 

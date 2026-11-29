@@ -2,8 +2,8 @@
 
 Backend contract for the Top 3 Members panel of the Operix Dashboard.
 
-- **Batch:** UI-D05-C3-B1 (implementation) → UI-D05-C3-B2 (integration verification)
-- **Status:** implementation complete and unit-verified; B2 integration suite written and type-checked but **not yet executed** — no disposable database was available
+- **Batch:** UI-D05-C3-B1 (implementation) → B2 (suite) → B2-E1 (disposable DB + execution)
+- **Status:** implemented; unit-verified; **integration-verified against a real disposable PostgreSQL 18 database** (24/24 focused, 267/267 full integration)
 - **Surface:** `GET /dashboard/top-contributors`
 - **Scope:** backend only. No frontend component, no CSS, no schema change, no production source change in B2.
 
@@ -316,36 +316,88 @@ Suites:
 
 ---
 
-## 13. Integration and security verification (B2)
+## 13. Integration and security verification (B2 → B2-E1)
 
-B2 adds one suite and one test-support guard. **No production source file was
-changed** — the B1 implementation passed every real-database assertion without a
-defect.
+B2 added one suite and one test-support guard. B2-E1 provisioned a genuinely
+disposable local database and **executed** the suite plus the whole existing
+integration set. **No production source file was changed** — the B1
+implementation passed every real-database assertion without a defect.
 
 | File                                                                     | Kind                                                              |
 | ------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `tests/integration/modules/dashboard/dashboard-top-contributors.spec.ts` | 23 integration tests (HTTP + service-level against real Postgres) |
+| `tests/integration/modules/dashboard/dashboard-top-contributors.spec.ts` | 24 integration tests (HTTP + service-level against real Postgres) |
 | `tests/support/database/disposable-database-preflight.ts`                | fail-closed disposable-database guard                             |
 
-### 13.1 Execution status — BLOCKED, not passed
+### 13.1 Execution status — EXECUTED
 
-The disposable database required by B2 was **not available** on this machine:
+| Milestone                        | Result                                        |
+| -------------------------------- | --------------------------------------------- |
+| Focused suite                    | **1 suite / 24 tests — all passing**          |
+| Full integration suite           | **37 suites / 267 tests — all passing, 77 s** |
+| Disposable database              | local PostgreSQL 18.1, own cluster, own port  |
+| Production/schema changes needed | **none**                                      |
 
-| Check                                                              | Result                                                                                                     |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `TEST_DATABASE_URL` present in the environment                     | **no**                                                                                                     |
-| `TEST_DATABASE_URL` defined in `.env`                              | **no**                                                                                                     |
-| `TEST_DATABASE_URL` defined in `.env.test.local`                   | **no**                                                                                                     |
-| `.env.test.local` `DATABASE_URL` identity vs `.env` `DATABASE_URL` | **identical** — same Neon host (`ep-bil…neon.tech`), same database (`neondb`), same normalized fingerprint |
+B2 originally reported this suite as `BLOCKED` because no isolated
+`TEST_DATABASE_URL` existed and `.env.test.local` pointed at the owner's Neon
+development database. B2-E1 resolved that without touching the owner database.
 
-`.env.test.local` therefore points at the owner's development database, not a
-disposable one. Per the batch contract, no database-mutating integration test was
-executed. `pnpm test:integration` was **not** run against any database.
+### 13.1.1 Disposable database provisioning
 
-The suite was executed once with no `TEST_DATABASE_URL` to prove the guard fails
-closed: `1 failed suite / 23 failed tests`, every failure raised by
-`getTestDatabaseUrl` before any `PrismaService` was constructed. No connection
-was opened, so the development database was never contacted.
+A previously established, explicitly labelled throwaway local cluster ("ENV02")
+was found on this machine: PostgreSQL 18.1, its own `pgdata` under the
+per-user temp directory, listening only on `127.0.0.1:55432`, with
+`scram-sha-256` auth. It was stopped (after an interrupted shutdown left a stale
+`postmaster.pid`, verified dead before removal) and restarted directly with
+`postgres.exe`, leaving the scheduled-task definitions untouched.
+
+The existing ENV02 database was **not** reused. It holds real records — 34
+tables, 22 applied migrations, provisioned accounts — so it was treated as
+protected.
+
+Instead a **brand-new, empty database** was created on that cluster:
+
+| Property                | Value                                       |
+| ----------------------- | ------------------------------------------- |
+| Server                  | local isolated cluster, `127.0.0.1` bounded |
+| Database name           | `operix_b2_e1_disposable`                   |
+| Identity fingerprint    | `13EF3BEB534D`                              |
+| Owner development DB    | fingerprint `66DAF3AFF71A` — **different**  |
+| Tables before migration | 0                                           |
+| Users/tasks/teams       | 0 / 0 / 0                                   |
+
+The owner development and production targets (Neon `neondb`) were never a
+migration or test target. No shared remote server was created on or modified.
+
+### 13.1.2 Migration target safety
+
+`prisma.config.ts` loads `dotenv/config` and then reads
+`process.env.DATABASE_URL`. Because dotenv does not override variables already
+present in the process environment, a process-local `DATABASE_URL` wins. This
+was verified empirically, not assumed:
+
+```text
+process.env.DATABASE_URL = '<sentinel>'  →  after dotenv/config  →  '<sentinel>'
+```
+
+`prisma migrate deploy` was therefore run with `DATABASE_URL` set **only for that
+process** to the disposable database. `.env` and `.env.test.local` were not
+modified. Result: `All migrations have been successfully applied` —
+22 migrations, 34 tables, and the required index:
+
+```sql
+CREATE UNIQUE INDEX task_assignment_one_active_per_task_idx
+ON public.task_assignment USING btree ("taskId")
+WHERE ("unassignedAt" IS NULL);
+```
+
+### 13.1.3 Test-only correction found during execution
+
+One test asserted `Date` semantics on the **HTTP** response. Over HTTP, `Date`
+fields serialize to ISO strings, so `body.window.endExclusive.getTime()` failed
+(`TypeError: ... is not a function`) — a harness defect, not a product defect.
+The test now asserts `Date` semantics on the service result and asserts that the
+HTTP payload carries the same instants as ISO strings. No assertion was weakened
+and no production code was touched. After the correction: 24/24 passing.
 
 ### 13.2 Disposable-database preflight
 
@@ -364,9 +416,9 @@ otherwise be meaningless.
 
 ### 13.3 Database migration readiness
 
-Requirement for a future run, not an executed result: the disposable database
-must have `prisma migrate deploy` applied. The partial unique index the suite
-depends on is:
+Executed. The disposable database received all 22 committed migrations via
+`prisma migrate deploy` (`All migrations have been successfully applied`), giving
+34 tables and the partial unique index the suite depends on:
 
 ```sql
 CREATE UNIQUE INDEX "task_assignment_one_active_per_task_idx"
@@ -374,7 +426,9 @@ ON "task_assignment"("taskId")
 WHERE "unassignedAt" IS NULL;
 ```
 
-### 13.4 What the suite asserts (once a disposable database exists)
+No new migration was authored. No migration reset was run anywhere.
+
+### 13.4 What the suite asserts (verified executed results)
 
 `SUPER_ADMIN` — organization ranking
 
@@ -458,47 +512,47 @@ onTimeCompletedTasks, rank, revisionsRequested, status, teamName`.
 
 ### 13.5 Query and performance observations
 
-Measured in the suite and printed to the test log (not a benchmark, and not
-asserted against a tight threshold):
+Measured during the executed run (reported for the release record; not a
+benchmark and not asserted against a tight threshold):
 
-- candidate members queried: all authorized MEMBER accounts (36 in the fixture);
-- completions retrieved: every in-window completion in scope (41+);
-- revision events retrieved: in-window `REQUEST_REVISION` rows in scope;
-- queries per request: three (candidates, completions, revisions), with
-  completions and revisions concurrent;
-- response duration: logged per run; the suite only guards against a hang
-  (15 s ceiling).
+| Measure                             | Value                                  |
+| ----------------------------------- | -------------------------------------- |
+| Candidate MEMBER accounts           | 36                                     |
+| In-window completions in scope      | 78                                     |
+| In-window `REQUEST_REVISION` events | 2                                      |
+| Database queries per request        | 3 (candidates, completions, revisions) |
+| Completions/revisions concurrency   | concurrent (`Promise.all`)             |
+| Observed request duration           | **9–10 ms**                            |
+| Full integration suite runtime      | 77 s for 37 suites / 267 tests         |
 
-`task.completedAt` remains unindexed. B2 added no index and no migration. If a
-future real-data measurement shows the completion scan dominating, the correct
-follow-up is a separately authorised `@@index([status, completedAt])`.
+`task.completedAt` remains unindexed. B2/B2-E1 added no index and no migration.
+At 78 in-window completions the scan is not a demonstrated problem, so no
+optimization is justified yet. If a real-data measurement later shows the
+completion scan dominating, the correct follow-up is a separately authorised
+`@@index([status, completedAt])`.
 
 ---
 
 ## 14. Remaining gaps
 
-1. **The B2 suite has never executed against a real database.** Its assertions are
-   written and type-checked but unproven until a disposable `TEST_DATABASE_URL`
-   is supplied.
-2. `pnpm test:integration` as a whole was not run; the existing 36 integration
-   suites all require the same missing `TEST_DATABASE_URL` and would fail at the
-   same guard.
-3. Historical team membership still cannot be reconstructed (see §11).
-4. The Admin GLOBAL exclusion and the inactive-contributor display remain product
+1. The disposable database lives in a local throwaway cluster inside the per-user
+   temp directory. It is not a permanently provisioned CI service; a future run
+   must re-verify identity and re-apply migrations before trusting it.
+2. Historical team membership still cannot be reconstructed (see §11).
+3. The Admin GLOBAL exclusion and the inactive-contributor display remain product
    decisions the owner may revisit (D-2, D-3).
+4. `task.completedAt` is unindexed; not currently a measured bottleneck (§13.5).
 
 ## 15. Frontend readiness (B3)
 
-**Backend contract: READY.** The response is strongly typed, role-scoped, free of
-sensitive fields, and stable across repeated requests. The pure calculator and
-controller are unit-verified, and the integration suite encodes the exact
-expectations B3 will render.
+**Backend contract: READY and now database-verified.** The response is strongly
+typed, role-scoped, free of sensitive fields, and stable across repeated requests.
+All 24 integration tests and the full 267-test integration suite passed against a
+real PostgreSQL 18 database.
 
-**Frontend B3: CONDITIONAL GO.** Conditions:
+**Frontend B3: GO** for the backend dependency. Outstanding conditions are
+product decisions, not backend risk:
 
-- the B2 suite must be executed successfully against a verified disposable
-  database, or the owner must explicitly accept proceeding on unit coverage plus
-  code review;
 - owner decisions D-5 (vertical ranked list vs literal 2-1-3 pedestal), D-6
   (1440 reflow), and D-7 (retire the four rainbow KPI accents) must be confirmed;
 - B3 must consume `entries` for Admins/Super Admins and `self` for Members, and
