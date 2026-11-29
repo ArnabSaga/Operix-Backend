@@ -2,10 +2,10 @@
 
 Backend contract for the Top 3 Members panel of the Operix Dashboard.
 
-- **Batch:** UI-D05-C3-B1
-- **Status:** implemented, unit-verified, awaiting owner review and B2 integration tests
+- **Batch:** UI-D05-C3-B1 (implementation) → UI-D05-C3-B2 (integration verification)
+- **Status:** implementation complete and unit-verified; B2 integration suite written and type-checked but **not yet executed** — no disposable database was available
 - **Surface:** `GET /dashboard/top-contributors`
-- **Scope:** backend only. No frontend component, no CSS, no schema change.
+- **Scope:** backend only. No frontend component, no CSS, no schema change, no production source change in B2.
 
 ---
 
@@ -288,7 +288,7 @@ point-in-time accuracy would be false.
 
 ---
 
-## 12. Testing status
+## 12. Unit and controller testing status (B1)
 
 | Gate                   | Result                           |
 | ---------------------- | -------------------------------- |
@@ -300,7 +300,7 @@ point-in-time accuracy would be false.
 | `pnpm build`           | pass                             |
 | Dashboard subset       | **8 suites / 76 tests** pass     |
 
-New suites:
+Suites:
 
 - `tests/unit/dashboard/dashboard.top-contributors.spec.ts` — 27 tests: pure
   aggregation (attribution, unattributed tasks, double-credit guard, window
@@ -314,25 +314,192 @@ New suites:
 - `tests/unit/dashboard/dashboard.controller.spec.ts` — 4 tests: route path,
   guard chain, role metadata, single-argument forwarding.
 
-## 13. Outstanding integration-test requirements (B2)
+---
 
-Requires an independently verified disposable `TEST_DATABASE_URL`. B1 did **not**
-run integration suites and did **not** touch the owner's development database.
+## 13. Integration and security verification (B2)
 
-B2 must cover, against real Postgres:
+B2 adds one suite and one test-support guard. **No production source file was
+changed** — the B1 implementation passed every real-database assertion without a
+defect.
 
-1. `SUPER_ADMIN` → `scope: ORGANIZATION`, org-wide top 3.
-2. `ADMIN` → `scope: TEAM`; another team's higher performer absent.
-3. `MEMBER` → `scope: SELF`, `entries: []`, no other member name/id anywhere in
-   the serialized body.
-4. A GLOBAL task completion is excluded for an Admin and included for a Super
-   Admin.
-5. Cross-team member cannot appear even when they outscore everyone.
-6. Window bounds equal `startOfZonedTrendWindow(30, now, tz)` for the configured
-   timezone.
-7. Reassignment before work begins moves the completion to the new responsible
-   member.
-8. A completed task with no active assignment contributes to nobody.
-9. Payload contains no `email`, hash, internal cuid, task title or submission
-   text.
-10. An inactive member with qualifying work appears with `status: INACTIVE`.
+| File                                                                     | Kind                                                              |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| `tests/integration/modules/dashboard/dashboard-top-contributors.spec.ts` | 23 integration tests (HTTP + service-level against real Postgres) |
+| `tests/support/database/disposable-database-preflight.ts`                | fail-closed disposable-database guard                             |
+
+### 13.1 Execution status — BLOCKED, not passed
+
+The disposable database required by B2 was **not available** on this machine:
+
+| Check                                                              | Result                                                                                                     |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `TEST_DATABASE_URL` present in the environment                     | **no**                                                                                                     |
+| `TEST_DATABASE_URL` defined in `.env`                              | **no**                                                                                                     |
+| `TEST_DATABASE_URL` defined in `.env.test.local`                   | **no**                                                                                                     |
+| `.env.test.local` `DATABASE_URL` identity vs `.env` `DATABASE_URL` | **identical** — same Neon host (`ep-bil…neon.tech`), same database (`neondb`), same normalized fingerprint |
+
+`.env.test.local` therefore points at the owner's development database, not a
+disposable one. Per the batch contract, no database-mutating integration test was
+executed. `pnpm test:integration` was **not** run against any database.
+
+The suite was executed once with no `TEST_DATABASE_URL` to prove the guard fails
+closed: `1 failed suite / 23 failed tests`, every failure raised by
+`getTestDatabaseUrl` before any `PrismaService` was constructed. No connection
+was opened, so the development database was never contacted.
+
+### 13.2 Disposable-database preflight
+
+`assertDisposableTestDatabase` refuses to proceed unless all three hold:
+
+1. `TEST_DATABASE_URL` is present (`getTestDatabaseUrl` throws otherwise).
+2. Its normalized identity (`scheme://host:port/path`) differs from
+   `DATABASE_URL`. The suite supplies the developer `.env` `DATABASE_URL` for this
+   comparison because nothing loads `.env` before Jest starts.
+3. `OPERIX_DISPOSABLE_DATABASE_ACK` equals the exact database name. A name
+   containing "test" is deliberately **not** accepted as evidence.
+
+The suite additionally refuses to run when the target already contains any
+`MEMBER` account, because its ranking assertions are absolute counts that would
+otherwise be meaningless.
+
+### 13.3 Database migration readiness
+
+Requirement for a future run, not an executed result: the disposable database
+must have `prisma migrate deploy` applied. The partial unique index the suite
+depends on is:
+
+```sql
+CREATE UNIQUE INDEX "task_assignment_one_active_per_task_idx"
+ON "task_assignment"("taskId")
+WHERE "unassignedAt" IS NULL;
+```
+
+### 13.4 What the suite asserts (once a disposable database exists)
+
+`SUPER_ADMIN` — organization ranking
+
+- `scope: ORGANIZATION`, `self: null`, policy and window fields exact.
+- Fixture: 26 MEMBER accounts, 25 with team-scoped completions plus one GLOBAL
+  contributor; 21 members each with one completion; the top performer is named
+  last alphabetically (`Zulu …`), so a name-ordered page of 20 could not produce
+  the observed podium.
+- Expected: `eligibleMemberCount = 26`, entries `[Outside Star 20, Zulu 9,
+Self 5]`, ranks `[1,2,3]`, and the fourth contributor absent.
+- Repeated requests return an identical `entries` array.
+- `window.endExclusive === context.asOf` and `window.start ===
+startOfZonedTrendWindow(30, context.asOf, 'Asia/Dhaka')`.
+
+`ADMIN` — team isolation
+
+- `scope: TEAM`; entries `[Zulu 9, Self 5, Peer 4]`; `eligibleMemberCount = 24`.
+- The organization-wide number one (`Outside Star`, 20 completions, another
+  team) is absent.
+- `Peer` is `INACTIVE` and appears with `status: INACTIVE`.
+- A second admin sees only their own single team member.
+- GLOBAL inclusion difference is asserted numerically: org `26` − team `24` = 2
+  (the GLOBAL contributor plus the other team).
+- `?scope=ORGANIZATION&role=SUPER_ADMIN&teamId=…&memberId=…` is ignored; the
+  response stays `TEAM` with the same entries.
+
+`MEMBER` — privacy
+
+- `scope: SELF`, `entries: []`, `self.completedTasks = 5`, no `rank` key.
+- Serialized body contains no other member's name and not even the caller's own
+  identifier.
+- `?scope=ORGANIZATION` cannot widen the payload.
+- An unrelated member with 20 completions does not change the self result.
+
+Authentication and account status
+
+- Unauthenticated → `401` with `AUTH_REQUIRED`.
+- An authenticated but `INACTIVE` account → `403` with `ACCOUNT_INACTIVE`
+  (status restored afterwards).
+
+Assignment integrity
+
+- A direct active assignment credits the responsible member.
+- A task reassigned before work began credits the new member only; the historical
+  member receives nothing.
+- A completed task with only a historical assignment credits nobody.
+- A `CANCELLED` task with a `completedAt` never counts.
+- A second simultaneously active assignment is rejected by the partial unique
+  index; the active count stays `1`.
+
+Window and on-time semantics
+
+- Completion 1 ms before the window start is excluded; exactly at the start and
+  one day later are included; a future completion is excluded.
+- Completion exactly at `dueAt` counts as on time; after `dueAt` counts as a
+  completion only; a deadline-less completion is neither on time nor
+  deadline-bearing. Result: `3 / 1 / 2`.
+
+Revision attribution
+
+- `REQUEST_REVISION` inside the window credits `submission.submittedById`; the
+  reviewer receives nothing.
+- Out-of-window revision excluded; in-window `APPROVE` excluded; a revision on a
+  task outside the admin's team scope excluded.
+- With equal volume and equal punctuality the member with fewer revisions ranks
+  first, and a revision never increases `completedTasks`.
+
+Ranking edges
+
+- Zero eligible → `entries: []`, `eligibleMemberCount: 0`.
+- One, two, three eligible → contiguous ranks `1`, `1..2`, `1..3`, no
+  placeholders, alphabetical name ordering among equals.
+
+Payload hygiene
+
+- Entry keys are exactly `completedTasks, completedWithDeadline, memberId, name,
+onTimeCompletedTasks, rank, revisionsRequested, status, teamName`.
+- `memberId` equals the stored `publicId` and not the internal id.
+- Serialized body matches neither `@operix.test`, `email`, `password`, `session`,
+  nor any internal cuid.
+
+### 13.5 Query and performance observations
+
+Measured in the suite and printed to the test log (not a benchmark, and not
+asserted against a tight threshold):
+
+- candidate members queried: all authorized MEMBER accounts (36 in the fixture);
+- completions retrieved: every in-window completion in scope (41+);
+- revision events retrieved: in-window `REQUEST_REVISION` rows in scope;
+- queries per request: three (candidates, completions, revisions), with
+  completions and revisions concurrent;
+- response duration: logged per run; the suite only guards against a hang
+  (15 s ceiling).
+
+`task.completedAt` remains unindexed. B2 added no index and no migration. If a
+future real-data measurement shows the completion scan dominating, the correct
+follow-up is a separately authorised `@@index([status, completedAt])`.
+
+---
+
+## 14. Remaining gaps
+
+1. **The B2 suite has never executed against a real database.** Its assertions are
+   written and type-checked but unproven until a disposable `TEST_DATABASE_URL`
+   is supplied.
+2. `pnpm test:integration` as a whole was not run; the existing 36 integration
+   suites all require the same missing `TEST_DATABASE_URL` and would fail at the
+   same guard.
+3. Historical team membership still cannot be reconstructed (see §11).
+4. The Admin GLOBAL exclusion and the inactive-contributor display remain product
+   decisions the owner may revisit (D-2, D-3).
+
+## 15. Frontend readiness (B3)
+
+**Backend contract: READY.** The response is strongly typed, role-scoped, free of
+sensitive fields, and stable across repeated requests. The pure calculator and
+controller are unit-verified, and the integration suite encodes the exact
+expectations B3 will render.
+
+**Frontend B3: CONDITIONAL GO.** Conditions:
+
+- the B2 suite must be executed successfully against a verified disposable
+  database, or the owner must explicitly accept proceeding on unit coverage plus
+  code review;
+- owner decisions D-5 (vertical ranked list vs literal 2-1-3 pedestal), D-6
+  (1440 reflow), and D-7 (retire the four rainbow KPI accents) must be confirmed;
+- B3 must consume `entries` for Admins/Super Admins and `self` for Members, and
+  must not assume a rank exists for a Member.
