@@ -40,4 +40,17 @@ export class DashboardController {
   ) {
     return this.dashboardService.getTrends(viewer, query);
   }
+
+  /**
+   * Top Contributors leaderboard (UI-D05-C3-B1).
+   *
+   * No query parameters: the reporting window, the ranking policy and the
+   * candidate population are all server-derived. Nothing about scope can be
+   * supplied by the client, so a caller cannot widen their own visibility.
+   */
+  @Get('top-contributors')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
+  getTopContributors(@CurrentViewer() viewer: OperixViewer) {
+    return this.dashboardService.getTopContributors(viewer);
+  }
 }

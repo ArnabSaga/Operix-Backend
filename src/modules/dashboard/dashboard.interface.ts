@@ -205,3 +205,64 @@ export interface DashboardTaskMetricSource {
   startedAt: Date | null;
   completedAt: Date | null;
 }
+
+/* ==========================================================================
+   Top Contributors (UI-D05-C3-B1)
+   ========================================================================== */
+
+/**
+ * Which population the ranking was computed over.
+ *
+ * `SELF` is not a one-person ranking: a Member never receives ranked entries,
+ * only their own contribution, so no organization-wide or team-wide ordering
+ * can be inferred from the payload.
+ */
+export type DashboardTopContributorScope = 'ORGANIZATION' | 'TEAM' | 'SELF';
+
+export interface DashboardTopContributorWindow {
+  key: string;
+  days: number;
+  /** Local business midnight, converted to UTC. */
+  start: Date;
+  /** The captured request timestamp; the window never includes the future. */
+  endExclusive: Date;
+}
+
+export interface DashboardTopContributorPolicy {
+  key: string;
+  version: number;
+  minimumCompletedTasks: number;
+}
+
+export interface DashboardTopContributorContribution {
+  completedTasks: number;
+  onTimeCompletedTasks: number;
+  completedWithDeadline: number;
+  revisionsRequested: number;
+}
+
+export interface DashboardTopContributorEntry extends DashboardTopContributorContribution {
+  /** Position in the ranked list (1..3), after the deterministic sort. */
+  rank: number;
+  /** `User.publicId`. The internal cuid is never exposed. */
+  memberId: string;
+  name: string;
+  status: UserStatus;
+  teamName: string | null;
+}
+
+/**
+ * A Member's own contribution. No `rank` field exists here on purpose: this
+ * shape cannot express "where you placed", so it cannot leak a ranking.
+ */
+export type DashboardTopContributorSelf = DashboardTopContributorContribution;
+
+export interface DashboardTopContributorsResponse extends DashboardResponseBase {
+  window: DashboardTopContributorWindow;
+  policy: DashboardTopContributorPolicy;
+  scope: DashboardTopContributorScope;
+  /** Complete eligible population, counted before the three-place limit. */
+  eligibleMemberCount: number;
+  entries: DashboardTopContributorEntry[];
+  self: DashboardTopContributorSelf | null;
+}

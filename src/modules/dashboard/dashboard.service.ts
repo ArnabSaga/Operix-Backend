@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import {
   ManagementReportStatus,
+  TaskReviewAction,
   TaskStatus,
   UserRole,
   UserStatus,
@@ -25,17 +26,30 @@ import {
   calculateWorkloadMetrics,
 } from '../performance/performance.calculator.js';
 import { performanceTaskSelect } from '../performance/performance.select.js';
+import { buildPerformanceMemberScopeWhere } from '../performance/policies/performance-scope.policy.js';
 import { isTaskOverdue } from '../task/task.mapper.js';
 import {
   buildZonedCompletionTrend,
   calculateTaskKpis,
+  calculateTopContributorTotals,
   createEmptyReportStatusCounts,
+  createEmptyTopContributorContribution,
   createTaskStatusCountsFromTasks,
   isTaskDueSoon,
+  selectTopContributorRanking,
   startOfZonedTrendWindow,
+} from './dashboard.calculator.js';
+import type {
+  DashboardTopContributorCandidate,
+  DashboardTopContributorCompletionSource,
+  DashboardTopContributorRevisionSource,
 } from './dashboard.calculator.js';
 import {
   DASHBOARD_RECENT_LIMIT,
+  DASHBOARD_TOP_CONTRIBUTOR_LIMIT,
+  DASHBOARD_TOP_CONTRIBUTOR_MIN_COMPLETED_TASKS,
+  DASHBOARD_TOP_CONTRIBUTOR_POLICY,
+  DASHBOARD_TOP_CONTRIBUTOR_WINDOW,
   DashboardTrendDays,
 } from './dashboard.constant.js';
 import type {
@@ -45,6 +59,8 @@ import type {
   DashboardOverviewResponse,
   DashboardOperationalSnapshot,
   DashboardTaskMetricSource,
+  DashboardTopContributorScope,
+  DashboardTopContributorsResponse,
   DashboardTrendsResponse,
   DashboardWorkloadResponse,
   MemberDashboardOverview,
@@ -178,6 +194,244 @@ export class DashboardService {
       ),
       context: this.createContext(viewer, now),
     };
+  }
+
+  /**
+   * Top Contributors leaderboard (UI-D05-C3-B1).
+   *
+   * Policy `COMPLETED_TASKS` v1: members ranked by the number of eligible
+   * tasks they completed inside the reporting window. This is a
+   * contribution-volume list, **not** a performance score. There is no
+   * weighting, no coefficient, no difficulty model and no percentage output,
+   * because none of those inputs exist in the data model.
+   *
+   * Attribution uses the established current-assignment V1 convention
+   * (`taskAssignment.unassignedAt === null`). It deliberately does **not** use
+   * `TaskStatusHistory.changedById`: on review approval that column holds the
+   * reviewing Admin, not the contributing Member, so actor-based attribution
+   * would credit managers for member work.
+   *
+   * The population is never paginated. `workload.byMember` and
+   * `/performance/members` are pages, and a rank read off a page is an
+   * inference rather than a measurement.
+   */
+  async getTopContributors(
+    viewer: OperixViewer,
+  ): Promise<DashboardTopContributorsResponse> {
+    const now = new Date();
+    const scope = this.resolveTopContributorScope(viewer);
+    const windowStart = startOfZonedTrendWindow(
+      DASHBOARD_TOP_CONTRIBUTOR_WINDOW.days,
+      now,
+      this.businessTimezone,
+    );
+    const window = { start: windowStart, endExclusive: now };
+    const responseBase = {
+      role: viewer.role,
+      context: this.createContext(viewer, now),
+      window: {
+        key: DASHBOARD_TOP_CONTRIBUTOR_WINDOW.key,
+        days: DASHBOARD_TOP_CONTRIBUTOR_WINDOW.days,
+        start: window.start,
+        endExclusive: window.endExclusive,
+      },
+      policy: {
+        key: DASHBOARD_TOP_CONTRIBUTOR_POLICY.key,
+        version: DASHBOARD_TOP_CONTRIBUTOR_POLICY.version,
+        minimumCompletedTasks: DASHBOARD_TOP_CONTRIBUTOR_MIN_COMPLETED_TASKS,
+      },
+      scope,
+    } satisfies Omit<
+      DashboardTopContributorsResponse,
+      'eligibleMemberCount' | 'entries' | 'self'
+    >;
+
+    /*
+      Phase 1: the complete authorized candidate population.
+
+      `buildPerformanceMemberScopeWhere` is the single existing definition of
+      "which MEMBER accounts may this viewer assess?" - Super Admin sees every
+      Member, an Admin sees exactly their current team scope, a Member sees
+      only themselves. Reusing it means the leaderboard cannot drift away from
+      the authorization rules the performance module already enforces.
+    */
+    const members = await this.prisma.user.findMany({
+      where: buildPerformanceMemberScopeWhere(viewer),
+      select: {
+        id: true,
+        publicId: true,
+        name: true,
+        status: true,
+        teamMembership: {
+          select: {
+            team: { select: { name: true } },
+          },
+        },
+      },
+    });
+
+    const candidates: DashboardTopContributorCandidate[] = members.map(
+      (member) => ({
+        id: member.id,
+        publicId: member.publicId,
+        name: member.name,
+        status: member.status,
+        teamName: member.teamMembership?.team.name ?? null,
+      }),
+    );
+
+    if (candidates.length === 0) {
+      // Nothing is authorized to rank, so no contribution query is issued at
+      // all. A Member always resolves to exactly one candidate, so this branch
+      // is reachable only for a role with an empty team scope.
+      return {
+        ...responseBase,
+        eligibleMemberCount: 0,
+        entries: [],
+        self: scope === 'SELF' ? createEmptyTopContributorContribution() : null,
+      };
+    }
+
+    const memberIds = candidates.map((candidate) => candidate.id);
+    const taskScopeWhere = this.buildTopContributorTaskScopeWhere(viewer);
+
+    /*
+      Phase 2: completions and revision events, concurrently, once each.
+
+      Both queries are bounded by the authorized member population *and* by the
+      viewer's task scope, and both run before the ranking is applied.
+    */
+    const [completionRows, revisionRows] = await Promise.all([
+      this.prisma.task.findMany({
+        where: {
+          AND: [
+            taskScopeWhere,
+            {
+              status: TaskStatus.COMPLETED,
+              completedAt: { gte: window.start, lt: window.endExclusive },
+              assignments: {
+                some: {
+                  responsibleUserId: { in: memberIds },
+                  unassignedAt: null,
+                },
+              },
+            },
+          ],
+        },
+        select: {
+          completedAt: true,
+          dueAt: true,
+          assignments: {
+            where: { unassignedAt: null },
+            select: { responsibleUserId: true },
+          },
+        },
+      }),
+      this.prisma.taskReview.findMany({
+        where: {
+          action: TaskReviewAction.REQUEST_REVISION,
+          reviewedAt: { gte: window.start, lt: window.endExclusive },
+          submission: {
+            submittedById: { in: memberIds },
+            task: { is: taskScopeWhere },
+          },
+        },
+        select: {
+          reviewedAt: true,
+          submission: { select: { submittedById: true } },
+        },
+      }),
+    ]);
+
+    const completions: DashboardTopContributorCompletionSource[] =
+      completionRows.map((row) => ({
+        completedAt: row.completedAt,
+        dueAt: row.dueAt,
+        responsibleUserIds: row.assignments.map(
+          (assignment) => assignment.responsibleUserId,
+        ),
+      }));
+
+    const revisions: DashboardTopContributorRevisionSource[] = revisionRows.map(
+      (row) => ({
+        submittedById: row.submission.submittedById,
+        reviewedAt: row.reviewedAt,
+      }),
+    );
+
+    const totalsByMemberId = calculateTopContributorTotals(
+      completions,
+      revisions,
+      window,
+    );
+
+    if (scope === 'SELF') {
+      /*
+        A Member never receives ranked entries. `entries` stays empty and the
+        payload carries only their own totals, so no organization-wide or
+        team-wide ordering can be inferred from the response.
+      */
+      const self =
+        totalsByMemberId.get(viewer.userId) ??
+        createEmptyTopContributorContribution();
+
+      return {
+        ...responseBase,
+        eligibleMemberCount:
+          self.completedTasks >= DASHBOARD_TOP_CONTRIBUTOR_MIN_COMPLETED_TASKS
+            ? 1
+            : 0,
+        entries: [],
+        self,
+      };
+    }
+
+    const { eligibleMemberCount, entries } = selectTopContributorRanking({
+      candidates,
+      totalsByMemberId,
+      minimumCompletedTasks: DASHBOARD_TOP_CONTRIBUTOR_MIN_COMPLETED_TASKS,
+      limit: DASHBOARD_TOP_CONTRIBUTOR_LIMIT,
+    });
+
+    return {
+      ...responseBase,
+      eligibleMemberCount,
+      entries,
+      self: null,
+    };
+  }
+
+  private resolveTopContributorScope(
+    viewer: OperixViewer,
+  ): DashboardTopContributorScope {
+    if (viewer.role === UserRole.SUPER_ADMIN) return 'ORGANIZATION';
+    if (viewer.role === UserRole.ADMIN) return 'TEAM';
+
+    return 'SELF';
+  }
+
+  /**
+   * Task-scope predicate applied to both the completion and the revision
+   * query (D-2).
+   *
+   * An Admin ranking is restricted to tasks that belong to the Admin's
+   * authorized teams. GLOBAL/teamless tasks are excluded on purpose: the Admin
+   * Dashboard KPIs already count only team-scoped work, and a leaderboard that
+   * silently included work the rest of that dashboard cannot see would make
+   * the two surfaces disagree. A Super Admin already reads every task, so
+   * GLOBAL work is included there.
+   *
+   * A Member needs no task filter: the member-id predicate already restricts
+   * the query to work they are currently responsible for.
+   */
+  private buildTopContributorTaskScopeWhere(
+    viewer: OperixViewer,
+  ): Prisma.TaskWhereInput {
+    if (viewer.role === UserRole.ADMIN) {
+      return this.buildAdminTaskWhere(this.getAdminTeamIds(viewer));
+    }
+
+    return {};
   }
 
   async getWorkloadForExport(
