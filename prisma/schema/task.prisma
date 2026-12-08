@@ -117,6 +117,7 @@ model Task {
   recurrence    TaskRecurrence?     @relation(fields: [recurrenceId], references: [id], onDelete: Restrict)
   reminder      TaskReminder?
   distribution  TaskDistribution?
+  kpiObjectives KpiObjectiveTask[]
 
   @@unique([recurrenceId, occurrenceKey])
   @@index([teamId])

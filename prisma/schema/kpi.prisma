@@ -1,0 +1,52 @@
+enum KpiTargetMetric {
+  COMPLETED_TASKS
+  ON_TIME_COMPLETION_RATE
+}
+
+model KpiObjective {
+  id          String   @id @default(cuid())
+  publicId    String   @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  title       String   @db.VarChar(120)
+  teamId      String?
+  createdById String
+  createdAt   DateTime @default(now())
+
+  team      Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  createdBy User               @relation("KpiObjectiveCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  tasks     KpiObjectiveTask[]
+
+  @@index([teamId, createdAt])
+  @@map("kpi_objective")
+}
+
+model KpiObjectiveTask {
+  objectiveId String
+  taskId      String
+
+  objective KpiObjective @relation(fields: [objectiveId], references: [id], onDelete: Cascade)
+  task      Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
+
+  @@id([objectiveId, taskId])
+  @@index([taskId])
+  @@map("kpi_objective_task")
+}
+
+model KpiTarget {
+  id           String          @id @default(cuid())
+  publicId     String          @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  teamId       String?
+  scopeKey     String
+  period       String          @db.VarChar(7)
+  metric       KpiTargetMetric
+  target       Decimal         @db.Decimal(12, 2)
+  editedById   String
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  team     Team? @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  editedBy User  @relation("KpiTargetEditor", fields: [editedById], references: [id], onDelete: Restrict)
+
+  @@unique([scopeKey, period, metric])
+  @@index([teamId, period])
+  @@map("kpi_target")
+}

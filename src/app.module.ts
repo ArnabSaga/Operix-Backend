@@ -10,6 +10,7 @@ import { ActivityModule } from './modules/activity/activity.module.js';
 import { AssistantModule } from './modules/assistant/assistant.module.js';
 import { OperixAuthModule } from './modules/auth/auth.module.js';
 import { DashboardModule } from './modules/dashboard/dashboard.module.js';
+import { KpiModule } from './modules/kpi/kpi.module.js';
 import { DocumentModule } from './modules/document/document.module.js';
 import { ExportModule } from './modules/export/export.module.js';
 import { FileModule } from './modules/file/file.module.js';
@@ -65,6 +66,7 @@ const ENV_FILE_PATHS = [
     RegistrationModule,
     ManagementReportModule,
     DashboardModule,
+    KpiModule,
     DocumentModule,
     ImportModule,
     ExportModule,

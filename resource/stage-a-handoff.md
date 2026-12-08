@@ -40,6 +40,10 @@ data inside its own transaction.
 
 ## 3. Task types and Teamless compatibility
 
+The [KPI workspace V1](kpi-workspace-v1.md) has an independent authorization
+boundary: only Super Admins configure objectives and targets, Admin reads
+follow current Team ownership, and Members retain their existing self view.
+
 - Team-bound Task (`teamId != null`): mutation, review, attachment and AI
   recommendation authority all follow the current Team Admin.
 - Teamless Task (`teamId == null`, scope GLOBAL or INDIVIDUAL): the creator rule and

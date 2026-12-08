@@ -1067,6 +1067,15 @@ Completed task count alone must not define performance.
 
 The final performance calculation is a **client decision**.
 
+## Operational KPI workspace V1
+
+Super Admins define organization or Team objectives linked to existing Tasks
+and configure monthly completion-count and on-time completion targets. Admins
+can read the objectives and targets of Teams they currently administer. Members
+retain self Performance only. The workspace tracks operational work, not
+financial metrics or a composite personnel score. See [the KPI workspace
+contract](kpi-workspace-v1.md) for definitions and empty-data behavior.
+
 Illustrative metrics may include:
 
 | Metric                 | Example Weight |

@@ -247,19 +247,22 @@ Todos are private PostgreSQL backed checklist items for active `SUPER_ADMIN` and
 
 ### Activity, Notifications, Performance, Dashboard
 
-| Method  | Route                                 | Purpose                            |
-| ------- | ------------------------------------- | ---------------------------------- |
-| `GET`   | `/activities`                         | Scoped Activity feed               |
-| `GET`   | `/notifications`                      | User notification inbox            |
-| `GET`   | `/notifications/unread-count`         | Unread notification count          |
-| `PATCH` | `/notifications/:notificationId/read` | Mark one notification read         |
-| `PATCH` | `/notifications/read-all`             | Mark all notifications read        |
-| `GET`   | `/performance/members`                | Member performance metrics         |
-| `GET`   | `/performance/members/:memberId`      | Single Member performance          |
-| `GET`   | `/performance/teams/:teamId`          | Team performance metrics           |
-| `GET`   | `/dashboard/overview`                 | Role aware dashboard overview      |
-| `GET`   | `/dashboard/workload`                 | Team and Member workload analytics |
-| `GET`   | `/dashboard/trends`                   | UTC zero filled completion trend   |
+| Method  | Route                                 | Purpose                                                      |
+| ------- | ------------------------------------- | ------------------------------------------------------------ |
+| `GET`   | `/activities`                         | Scoped Activity feed                                         |
+| `GET`   | `/notifications`                      | User notification inbox                                      |
+| `GET`   | `/notifications/unread-count`         | Unread notification count                                    |
+| `PATCH` | `/notifications/:notificationId/read` | Mark one notification read                                   |
+| `PATCH` | `/notifications/read-all`             | Mark all notifications read                                  |
+| `GET`   | `/performance/members`                | Member performance metrics                                   |
+| `GET`   | `/performance/members/:memberId`      | Single Member performance                                    |
+| `GET`   | `/performance/teams/:teamId`          | Team performance metrics                                     |
+| `GET`   | `/dashboard/overview`                 | Role aware dashboard overview                                |
+| `GET`   | `/dashboard/workload`                 | Team and Member workload analytics                           |
+| `GET`   | `/dashboard/trends`                   | UTC zero filled completion trend                             |
+| `GET`   | `/kpi/workspace`                      | Scoped objectives, target comparisons and monthly attainment |
+| `POST`  | `/kpi/objectives`                     | Super Admin creates an objective from linked Tasks           |
+| `PUT`   | `/kpi/targets`                        | Super Admin sets a monthly Task metric target                |
 
 ### Management Reports
 

@@ -51,6 +51,8 @@ model User {
   registrationRequest RegistrationRequest? @relation("ApprovedRegistrationUser", fields: [registrationRequestId], references: [id], onDelete: SetNull)
   reviewedRegistrationRequests RegistrationRequest[] @relation("RegistrationReviewer")
   todos TodoItem[]
+  kpiObjectives KpiObjective[] @relation("KpiObjectiveCreator")
+  kpiTargets    KpiTarget[]    @relation("KpiTargetEditor")
 
   @@map("user")
 }
