@@ -168,3 +168,25 @@ accepted:
 | 7   | Stale frontend permissions             | PRODUCT     | AWAITING PRODUCT OWNER |
 
 Product owner approval: ____________________ Date: ____________
+
+## UI-FIDELITY-P2 residual notes (2026-12-09)
+
+1. **Comparison reconstruction depends on status history and current scope.** `GET /dashboard/kpi-comparison`
+   anchors terminal states on `completedAt`/`cancelledAt` and non-terminal states
+   on the latest `TaskStatusHistory` row before the baseline. A legacy task that
+   predates status-history writes and never had a terminal timestamp is reported
+   as its creation state (`PENDING`) at the baseline. The population is the
+   viewer's **current** authorised scope evaluated at the baseline instant: for a
+   MEMBER that is the set of tasks currently assigned to them, not their historic
+   assignment set, because assignment history is not reconstructed. This is a
+   documented reconstruction limit, not a fabricated value; the UI shows "No prior
+   baseline" when the previous denominator is zero.
+2. **Teams capacity/workload is undefined.** The approved card's bar shows the
+   measured overdue share of active tasks, and the state chip is the overdue rule.
+   No capacity, utilisation or multi-level health score is produced because Operix
+   has no such business definition.
+3. **No isolated integration database was used for this batch.** The new Team
+   directory aggregate is covered by unit tests (scoping, complete-population
+   aggregation, empty scope) and the route returns `401` unauthenticated; a
+   destructive integration run was intentionally not performed against the shared
+   Neon branch.

@@ -50,6 +50,7 @@ import {
   DASHBOARD_TOP_CONTRIBUTOR_MIN_COMPLETED_TASKS,
   DASHBOARD_TOP_CONTRIBUTOR_POLICY,
   DASHBOARD_TOP_CONTRIBUTOR_WINDOW,
+  DASHBOARD_KPI_COMPARISON_WINDOW_DAYS,
   DashboardTrendDays,
 } from './dashboard.constant.js';
 import type {
@@ -62,6 +63,8 @@ import type {
   DashboardTopContributorScope,
   DashboardTopContributorsResponse,
   DashboardTrendsResponse,
+  DashboardKpiComparisonCounts,
+  DashboardKpiComparisonResponse,
   DashboardWorkloadResponse,
   MemberDashboardOverview,
   MemberDashboardWorkload,
@@ -143,12 +146,109 @@ export class DashboardService {
     return this.getMemberOverview(viewer, now);
   }
 
+  /**
+   * Previous-period executive counts for the four KPI cards
+   * (UI-FIDELITY-P2-C).
+   *
+   * A live task snapshot cannot say what a status *was*, so this reconstructs the
+   * baseline from the immutable status log:
+   *
+   * - the population is every task that already existed at the baseline
+   *   (`createdAt < baselineAt`) inside the viewer's normal scope;
+   * - a task with `completedAt`/`cancelledAt` at or before the baseline is
+   *   terminal then, which is stronger evidence than any log row;
+   * - otherwise the last `TaskStatusHistory.toStatus` at or before the baseline
+   *   is the status, defaulting to `PENDING` (the creation state) when none was
+   *   recorded;
+   * - `overdueTasks` applies the canonical rule *at the baseline instant*.
+   *
+   * The window is fixed server-side, and no count is backfilled or invented: the
+   * caller compares these numbers with the current cards and, when a denominator
+   * is zero, the UI shows an absence state instead of a percentage.
+   */
+  async getKpiComparison(
+    viewer: OperixViewer,
+  ): Promise<DashboardKpiComparisonResponse> {
+    const now = new Date();
+    const windowDays = DASHBOARD_KPI_COMPARISON_WINDOW_DAYS;
+    const baselineAt = new Date(now.getTime() - windowDays * 86_400_000);
+    const scope = this.buildTaskScopeWhere(viewer);
+
+    const tasks = await this.prisma.task.findMany({
+      where: { AND: [scope, { createdAt: { lt: baselineAt } }] },
+      select: {
+        id: true,
+        dueAt: true,
+        completedAt: true,
+        cancelledAt: true,
+      },
+    });
+
+    const terminalStatuses = new Set<TaskStatus>([
+      TaskStatus.COMPLETED,
+      TaskStatus.CANCELLED,
+    ]);
+
+    const statusAtBaseline = new Map<string, TaskStatus>();
+    if (tasks.length > 0) {
+      const history = await this.prisma.taskStatusHistory.findMany({
+        where: {
+          changedAt: { lte: baselineAt },
+          task: {
+            is: { AND: [scope, { createdAt: { lt: baselineAt } }] },
+          },
+        },
+        select: { taskId: true, toStatus: true },
+        orderBy: { changedAt: 'asc' },
+      });
+      // Ascending order means the last write for a task is its latest status.
+      for (const row of history) {
+        statusAtBaseline.set(row.taskId, row.toStatus);
+      }
+    }
+
+    const previous: DashboardKpiComparisonCounts = {
+      totalTasks: tasks.length,
+      completedTasks: 0,
+      inProgressTasks: 0,
+      overdueTasks: 0,
+    };
+
+    for (const task of tasks) {
+      let status: TaskStatus;
+      if (task.completedAt && task.completedAt <= baselineAt) {
+        status = TaskStatus.COMPLETED;
+      } else if (task.cancelledAt && task.cancelledAt <= baselineAt) {
+        status = TaskStatus.CANCELLED;
+      } else {
+        status = statusAtBaseline.get(task.id) ?? TaskStatus.PENDING;
+      }
+
+      if (status === TaskStatus.COMPLETED) previous.completedTasks += 1;
+      if (status === TaskStatus.IN_PROGRESS) previous.inProgressTasks += 1;
+      if (
+        task.dueAt &&
+        task.dueAt < baselineAt &&
+        !terminalStatuses.has(status)
+      ) {
+        previous.overdueTasks += 1;
+      }
+    }
+
+    return {
+      role: viewer.role,
+      context: this.createContext(viewer, now),
+      windowDays,
+      baselineAt,
+      previous,
+    };
+  }
+
   async getWorkload(
     viewer: OperixViewer,
     query: DashboardWorkloadQueryDto,
   ): Promise<DashboardWorkloadResponse> {
     const now = new Date();
-
     if (viewer.role === UserRole.SUPER_ADMIN) {
       return this.getSuperAdminWorkload(viewer, query, now);
     }

@@ -2,6 +2,16 @@ export const DASHBOARD_RECENT_LIMIT = 5;
 
 export const DASHBOARD_DUE_SOON_WINDOW_DAYS = 7;
 
+/**
+ * Executive KPI comparison window (UI-FIDELITY-P2-C).
+ *
+ * The owner's reference labels the delta "vs last 7 days", so the baseline is the
+ * instant exactly seven 24-hour periods before the request. The value is fixed
+ * here and never accepted from the client: a caller must not be able to widen the
+ * comparison to a window whose history would flatter the number.
+ */
+export const DASHBOARD_KPI_COMPARISON_WINDOW_DAYS = 7;
+
 export enum DashboardTrendDays {
   SEVEN = 7,
   THIRTY = 30,

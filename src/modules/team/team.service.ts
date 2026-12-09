@@ -1,6 +1,10 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
-import { UserRole, UserStatus } from '../../../generated/prisma/enums.js';
+import {
+  UserRole,
+  UserStatus,
+  TaskStatus,
+} from '../../../generated/prisma/enums.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { writeActivity } from '../../shared/activity/activity-write.js';
 import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
@@ -27,6 +31,8 @@ import { buildTeamScopeWhere } from './team-scope.policy.js';
 import type {
   PaginatedTeamResponse,
   SafeTeamResponse,
+  TeamDirectoryResponse,
+  TeamDirectoryTotals,
 } from './team.interface.js';
 import { mapTeamResponse } from './team.mapper.js';
 
@@ -89,6 +95,179 @@ export class TeamService {
         limit: normalized.limit,
         total,
       }),
+    };
+  }
+
+  /**
+   * Team directory with per-Team aggregates (UI-FIDELITY-P2-B).
+   *
+   * The owner's approved Teams page shows members, linked objectives and task
+   * load per card. The base `GET /teams` contract intentionally returns only the
+   * identity fields, so this additive endpoint supplies the read model without
+   * changing that contract, without an N+1 of per-Team calls, and without reading
+   * a single page and calling it a total.
+   *
+   * Scope is `buildTeamScopeWhere` - identical to the list endpoint - and every
+   * aggregate is filtered by the same Team id set, so an Admin can never read a
+   * Team outside their assignment and a Member cannot reach this route at all
+   * (the controller keeps the SUPER_ADMIN/ADMIN role requirement).
+   *
+   * Objective counts come from `KpiObjective.teamId`; tasks use the canonical
+   * terminal set. No capacity, utilisation or success score is produced here:
+   * those are undefined business metrics, and `teamsAtRisk` is the explicit,
+   * documented rule "has at least one overdue task".
+   */
+  async getTeamDirectory(
+    viewer: OperixViewer,
+    pagination: PaginationInput,
+  ): Promise<TeamDirectoryResponse> {
+    const normalized = normalizePagination(pagination);
+    const where = buildTeamScopeWhere(viewer);
+
+    const scopedTeams = await this.prisma.team.findMany({
+      where,
+      select: { id: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+    const scopedIds = scopedTeams.map((team) => team.id);
+
+    const scope =
+      viewer.role === UserRole.SUPER_ADMIN ? 'ORGANIZATION' : 'TEAMS';
+
+    if (scopedIds.length === 0) {
+      return {
+        scope,
+        data: [],
+        meta: createPaginationMeta({
+          page: normalized.page,
+          limit: normalized.limit,
+          total: 0,
+        }),
+        totals: {
+          teamCount: 0,
+          memberCount: 0,
+          activeTasks: 0,
+          overdueTasks: 0,
+          teamsAtRisk: 0,
+        },
+      };
+    }
+
+    const now = new Date();
+    const terminalStatuses = [TaskStatus.COMPLETED, TaskStatus.CANCELLED];
+
+    const [
+      pageTeams,
+      memberGroups,
+      objectiveGroups,
+      activeGroups,
+      overdueGroups,
+      reviewGroups,
+      revisionGroups,
+    ] = await Promise.all([
+      this.prisma.team.findMany({
+        where,
+        select: {
+          id: true,
+          publicId: true,
+          name: true,
+          createdAt: true,
+          updatedAt: true,
+          admin: { select: { publicId: true, name: true } },
+        },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        skip: normalized.skip,
+        take: normalized.take,
+      }),
+      this.prisma.teamMember.groupBy({
+        by: ['teamId'],
+        where: { teamId: { in: scopedIds } },
+        _count: { _all: true },
+      }),
+      this.prisma.kpiObjective.groupBy({
+        by: ['teamId'],
+        where: { teamId: { in: scopedIds } },
+        _count: { _all: true },
+      }),
+      this.prisma.task.groupBy({
+        by: ['teamId'],
+        where: {
+          teamId: { in: scopedIds },
+          status: { notIn: terminalStatuses },
+        },
+        _count: { _all: true },
+      }),
+      this.prisma.task.groupBy({
+        by: ['teamId'],
+        where: {
+          teamId: { in: scopedIds },
+          dueAt: { lt: now },
+          status: { notIn: terminalStatuses },
+        },
+        _count: { _all: true },
+      }),
+      this.prisma.task.groupBy({
+        by: ['teamId'],
+        where: {
+          teamId: { in: scopedIds },
+          status: { in: [TaskStatus.SUBMITTED, TaskStatus.RESUBMITTED] },
+        },
+        _count: { _all: true },
+      }),
+      this.prisma.task.groupBy({
+        by: ['teamId'],
+        where: {
+          teamId: { in: scopedIds },
+          status: TaskStatus.REVISION_REQUIRED,
+        },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const memberCounts = toTeamCountMap(memberGroups);
+    const objectiveCounts = toTeamCountMap(objectiveGroups);
+    const activeCounts = toTeamCountMap(activeGroups);
+    const overdueCounts = toTeamCountMap(overdueGroups);
+    const reviewCounts = toTeamCountMap(reviewGroups);
+    const revisionCounts = toTeamCountMap(revisionGroups);
+
+    const sum = (map: ReadonlyMap<string, number>): number => {
+      let total = 0;
+      for (const value of map.values()) total += value;
+      return total;
+    };
+
+    const totals: TeamDirectoryTotals = {
+      teamCount: scopedIds.length,
+      memberCount: sum(memberCounts),
+      activeTasks: sum(activeCounts),
+      overdueTasks: sum(overdueCounts),
+      teamsAtRisk: scopedIds.filter((id) => (overdueCounts.get(id) ?? 0) > 0)
+        .length,
+    };
+
+    return {
+      scope,
+      data: pageTeams.map((team) => ({
+        id: team.publicId,
+        name: team.name,
+        adminId: team.admin.publicId,
+        adminName: team.admin.name,
+        createdAt: team.createdAt,
+        updatedAt: team.updatedAt,
+        memberCount: memberCounts.get(team.id) ?? 0,
+        activeTasks: activeCounts.get(team.id) ?? 0,
+        overdueTasks: overdueCounts.get(team.id) ?? 0,
+        reviewQueueTasks: reviewCounts.get(team.id) ?? 0,
+        revisionRequiredTasks: revisionCounts.get(team.id) ?? 0,
+        objectiveCount: objectiveCounts.get(team.id) ?? 0,
+      })),
+      meta: createPaginationMeta({
+        page: normalized.page,
+        limit: normalized.limit,
+        total: scopedIds.length,
+      }),
+      totals,
     };
   }
 
@@ -523,6 +702,23 @@ export class TeamService {
 type PrismaTransactionFindFirstUser =
   PrismaTransactionUserDelegate['findFirst'];
 type PrismaTransactionUserDelegate = Prisma.TransactionClient['user'];
+
+/**
+ * Collapse a Prisma `groupBy` result into a Team id -> count map. `teamId` is
+ * nullable on the models (an objective, for example, can be organization-wide),
+ * and such rows are deliberately skipped: they are not attributable to a Team.
+ */
+function toTeamCountMap(
+  rows: readonly { teamId: string | null; _count: { _all: number } }[],
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const row of rows) {
+    if (row.teamId) {
+      map.set(row.teamId, row._count._all);
+    }
+  }
+  return map;
+}
 
 function mapAssignmentRace(error: unknown): Error {
   if (

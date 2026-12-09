@@ -32,6 +32,19 @@ export class DashboardController {
     return this.dashboardService.getWorkload(viewer, query);
   }
 
+  /**
+   * Previous-period executive counts (UI-FIDELITY-P2-C).
+   *
+   * No parameters: the seven-day window and the whole reconstruction are
+   * server-side, so a client cannot ask for a window it prefers. Scope is the
+   * viewer's normal task scope.
+   */
+  @Get('kpi-comparison')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
+  getKpiComparison(@CurrentViewer() viewer: OperixViewer) {
+    return this.dashboardService.getKpiComparison(viewer);
+  }
+
   @Get('trends')
   @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
   getTrends(

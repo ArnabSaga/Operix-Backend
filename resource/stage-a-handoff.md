@@ -170,3 +170,35 @@ Stage B must not silently change any of the following:
 
 Related documents: `AGENTS.md` (agent/developer entry point), `README.md`
 (setup and deployment), `resource/stage-a-risk-signoff.md` (open residual risks).
+
+## 12. UI-FIDELITY-P2 additive contracts (2026-12-09)
+
+These endpoints were added for the owner-approved UI batch. Both are additive;
+no existing response shape, role gate or calculation was changed.
+
+### `GET /teams/directory?page=&limit=`
+
+- Roles: `SUPER_ADMIN`, `ADMIN` (same gate as `GET /teams`).
+- Scope: `buildTeamScopeWhere(viewer)`; an Admin only ever reads their own Teams.
+- Returns `{ scope, data, meta, totals }`. `data[]` adds `adminName`,
+  `memberCount`, `objectiveCount`, `activeTasks`, `overdueTasks`,
+  `reviewQueueTasks`, `revisionRequiredTasks` per Team; `totals` carries the same
+  values summed across the **whole** scoped population plus `teamsAtRisk`.
+- Every count comes from a scoped `groupBy`, never a page sample or a per-Team
+  N+1. `overdueTasks` keeps the canonical derived rule (`dueAt < now` and not
+  `COMPLETED`/`CANCELLED`). `teamsAtRisk` is the explicit rule "has at least one
+  overdue task"; no capacity, utilisation or success score is produced.
+
+### `GET /dashboard/kpi-comparison`
+
+- Roles: `SUPER_ADMIN`, `ADMIN`, `MEMBER`; scope is `buildTaskScopeWhere(viewer)`.
+- Returns `{ role, context, windowDays: 7, baselineAt, previous }` where
+  `previous` holds `totalTasks`, `completedTasks`, `inProgressTasks`,
+  `overdueTasks` **as of** `asOf - 7 days`.
+- Reconstruction: population = tasks with `createdAt < baselineAt`; a task with
+  `completedAt`/`cancelledAt <= baselineAt` is terminal then; otherwise the last
+  `TaskStatusHistory.toStatus` at or before the baseline is used, defaulting to
+  `PENDING`. `overdueTasks` applies the canonical rule at the baseline instant.
+- The window is fixed server-side; the client cannot request a different one.
+  The frontend derives a delta only when the matching previous value is `> 0`;
+  otherwise it renders "No prior baseline" rather than `0%`.

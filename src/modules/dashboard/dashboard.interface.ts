@@ -24,6 +24,32 @@ export interface DashboardResponseBase {
   context: DashboardContext;
 }
 
+/**
+ * Previous-period executive counts (UI-FIDELITY-P2-C).
+ *
+ * These are reconstructed from `TaskStatusHistory` plus the terminal timestamps,
+ * never guessed: a task that already had `completedAt`/`cancelledAt` before the
+ * baseline is terminal at the baseline; every other task takes the last status it
+ * recorded at or before the baseline (defaulting to PENDING when it had none).
+ *
+ * `overdueTasks` uses the canonical derived rule at the baseline instant
+ * (`dueAt < baseline` and not terminal then), so it is a condition, not a status.
+ */
+export interface DashboardKpiComparisonCounts {
+  totalTasks: number;
+  completedTasks: number;
+  inProgressTasks: number;
+  overdueTasks: number;
+}
+
+export interface DashboardKpiComparisonResponse extends DashboardResponseBase {
+  /** Rolling window length in days. Fixed server-side so the client cannot widen it. */
+  windowDays: number;
+  /** The instant the previous counts describe (`asOf - windowDays`). */
+  baselineAt: Date;
+  previous: DashboardKpiComparisonCounts;
+}
+
 export type ReportStatusCounts = Record<ManagementReportStatus, number>;
 
 export interface SuperAdminDashboardOverview extends DashboardResponseBase {
