@@ -43,4 +43,20 @@ export class PerformanceController {
   ) {
     return this.performanceService.getTeamPerformance(viewer, teamId);
   }
+
+  /**
+   * Complete Team member performance (UI-KPI-T1).
+   *
+   * Full population, no pagination: the Team KPI page orders members by measured
+   * completed work, and an ordering read off a page would be an inference. Scope
+   * is the authorised Team only, so no client scope id is accepted.
+   */
+  @Get('teams/:teamId/members')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  getTeamMembersPerformance(
+    @CurrentViewer() viewer: OperixViewer,
+    @Param('teamId', PublicIdPipe) teamId: string,
+  ) {
+    return this.performanceService.getTeamMembersPerformance(viewer, teamId);
+  }
 }

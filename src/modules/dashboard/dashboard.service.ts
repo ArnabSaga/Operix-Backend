@@ -28,6 +28,8 @@ import {
 import { performanceTaskSelect } from '../performance/performance.select.js';
 import { buildPerformanceMemberScopeWhere } from '../performance/policies/performance-scope.policy.js';
 import { isTaskOverdue } from '../task/task.mapper.js';
+import { TEAM_ERROR_CODE } from '../team/team.constant.js';
+import { buildTeamScopeWhere } from '../team/team-scope.policy.js';
 import {
   buildZonedCompletionTrend,
   calculateTaskKpis,
@@ -267,10 +269,14 @@ export class DashboardService {
     const now = new Date();
     const days = query.days ?? DashboardTrendDays.THIRTY;
     const start = startOfZonedTrendWindow(days, now, this.businessTimezone);
+    const teamId = query.teamId
+      ? await this.resolveTrendTeamId(viewer, query.teamId)
+      : null;
     const tasks = await this.prisma.task.findMany({
       where: {
         AND: [
           this.buildTaskScopeWhere(viewer),
+          ...(teamId ? [{ teamId }] : []),
           {
             completedAt: {
               gte: start,
@@ -1357,6 +1363,45 @@ export class DashboardService {
     }
 
     return counts;
+  }
+
+  /**
+   * Resolves an optional Team window for `/dashboard/trends` (UI-KPI-T1).
+   *
+   * Membership is checked against the canonical Team scope policy, so an Admin
+   * can only trend a Team they own and a Member is rejected outright. The
+   * internal Team id is returned and the task predicate still passes through the
+   * caller's normal task scope, so the two filters cannot disagree.
+   */
+  private async resolveTrendTeamId(
+    viewer: OperixViewer,
+    teamPublicId: string,
+  ): Promise<string> {
+    if (viewer.role === UserRole.MEMBER) {
+      throw new AppException(
+        HttpStatus.FORBIDDEN,
+        APP_ERROR_CODE.FORBIDDEN,
+        'You do not have access to this resource.',
+      );
+    }
+
+    const team = await this.prisma.team.findFirst({
+      where: {
+        publicId: teamPublicId,
+        AND: [buildTeamScopeWhere(viewer)],
+      },
+      select: { id: true },
+    });
+
+    if (!team) {
+      throw new AppException(
+        HttpStatus.NOT_FOUND,
+        TEAM_ERROR_CODE.TEAM_NOT_FOUND,
+        'Team not found.',
+      );
+    }
+
+    return team.id;
   }
 
   private buildTaskScopeWhere(viewer: OperixViewer): Prisma.TaskWhereInput {

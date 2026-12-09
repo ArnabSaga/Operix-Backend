@@ -325,7 +325,7 @@ describe('PerformanceService', () => {
           publicId: 'team-a',
           name: 'Team A',
           adminId: 'admin-a-db',
-          admin: { publicId: 'admin-a' },
+          admin: { publicId: 'admin-a', name: 'Admin A' },
         }),
       },
       teamMember: {
@@ -365,6 +365,7 @@ describe('PerformanceService', () => {
         id: 'team-a',
         name: 'Team A',
         adminId: 'admin-a',
+        adminName: 'Admin A',
         memberCount: 2,
         activeMemberCount: 1,
       },
@@ -448,6 +449,166 @@ describe('PerformanceService', () => {
 
     try {
       await adminService.getTeamPerformance(
+        createViewer(UserRole.ADMIN),
+        'team-b',
+      );
+      throw new Error('Expected team lookup to fail.');
+    } catch (error) {
+      expectAppException(
+        error,
+        HttpStatus.NOT_FOUND,
+        TEAM_ERROR_CODE.TEAM_NOT_FOUND,
+      );
+    }
+  });
+
+  it('returns the complete Team membership with batched metric reads', async () => {
+    const prisma = {
+      team: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'team-a-db',
+          publicId: 'team-a',
+          name: 'Team A',
+          adminId: 'admin-a-db',
+          admin: { publicId: 'admin-a', name: 'Admin A' },
+        }),
+      },
+      user: {
+        findMany: jestApi
+          .fn()
+          .mockResolvedValue([
+            member(),
+            member({ id: 'member-b', name: 'Member B' }),
+          ]),
+      },
+      taskAssignment: {
+        findMany: jestApi.fn().mockResolvedValue([
+          { responsibleUserId: 'member-a', task: task() },
+          {
+            responsibleUserId: 'member-b',
+            task: task({
+              id: 'task-b',
+              status: TaskStatus.IN_PROGRESS,
+              completedAt: null,
+            }),
+          },
+        ]),
+      },
+      taskReview: {
+        findMany: jestApi.fn().mockResolvedValue([]),
+      },
+    };
+    const service = new PerformanceService(prisma as never);
+
+    await expect(
+      service.getTeamMembersPerformance(createViewer(UserRole.ADMIN), 'team-a'),
+    ).resolves.toMatchObject({
+      teamId: 'team-a',
+      data: [
+        {
+          member: { id: 'member-a' },
+          performance: {
+            totalTasks: 1,
+            completedTasks: 1,
+            completionRate: 100,
+          },
+          workload: { activeTasks: 0 },
+        },
+        {
+          member: { id: 'member-b' },
+          performance: { totalTasks: 1, completedTasks: 0, completionRate: 0 },
+          workload: { activeTasks: 1 },
+        },
+      ],
+      metricContext: {
+        performanceWindow: 'ALL_TIME',
+        asOf: fixedNow,
+      },
+    });
+
+    expect(prisma.user.findMany).toHaveBeenCalledWith({
+      where: {
+        role: UserRole.MEMBER,
+        teamMembership: { teamId: 'team-a-db' },
+      },
+      select: expect.anything() as object,
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+    // One batched read for the whole population, never one query per member.
+    expect(prisma.taskAssignment.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.taskAssignment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          responsibleUserId: { in: ['member-a', 'member-b'] },
+          unassignedAt: null,
+        },
+      }) as Record<string, unknown>,
+    );
+    expect(prisma.taskReview.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns an empty Team membership without metric queries', async () => {
+    const prisma = {
+      team: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'team-a-db',
+          publicId: 'team-a',
+          name: 'Team A',
+          adminId: 'admin-a-db',
+          admin: { publicId: 'admin-a', name: 'Admin A' },
+        }),
+      },
+      user: { findMany: jestApi.fn().mockResolvedValue([]) },
+      taskAssignment: { findMany: jestApi.fn() },
+      taskReview: { findMany: jestApi.fn() },
+    };
+    const service = new PerformanceService(prisma as never);
+
+    await expect(
+      service.getTeamMembersPerformance(
+        createViewer(UserRole.SUPER_ADMIN),
+        'team-a',
+      ),
+    ).resolves.toEqual({
+      teamId: 'team-a',
+      data: [],
+      metricContext: {
+        performanceWindow: 'ALL_TIME',
+        asOf: fixedNow,
+      },
+    });
+    expect(prisma.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          role: UserRole.MEMBER,
+          teamMembership: { teamId: 'team-a-db' },
+        },
+      }),
+    );
+    expect(prisma.taskAssignment.findMany).not.toHaveBeenCalled();
+    expect(prisma.taskReview.findMany).not.toHaveBeenCalled();
+  });
+
+  it('forbids Member Team membership and hides out-of-scope Teams', async () => {
+    const memberService = new PerformanceService({} as never);
+
+    try {
+      await memberService.getTeamMembersPerformance(
+        createViewer(UserRole.MEMBER),
+        'team-a',
+      );
+      throw new Error('Expected team membership to fail.');
+    } catch (error) {
+      expectAppException(error, HttpStatus.FORBIDDEN, 'FORBIDDEN');
+    }
+
+    const prisma = {
+      team: { findFirst: jestApi.fn().mockResolvedValue(null) },
+    };
+    const adminService = new PerformanceService(prisma as never);
+
+    try {
+      await adminService.getTeamMembersPerformance(
         createViewer(UserRole.ADMIN),
         'team-b',
       );

@@ -727,4 +727,105 @@ describe('DashboardService', () => {
       response: { code: APP_ERROR_CODE.FORBIDDEN },
     });
   });
+
+  it('narrows the completion trend to an authorised Team window', async () => {
+    const teamFindFirst = jestApi.fn().mockResolvedValue({ id: 'team-a-db' });
+    const { service, prisma } = createService({
+      team: {
+        findMany: jestApi.fn().mockResolvedValue([]),
+        findFirst: teamFindFirst,
+      },
+      task: {
+        findMany: jestApi
+          .fn()
+          .mockResolvedValue([
+            { completedAt: new Date('2026-08-21T06:00:00.000Z') },
+          ]),
+      },
+    });
+
+    await expect(
+      service.getTrends(createViewer(UserRole.ADMIN), {
+        days: DashboardTrendDays.SEVEN,
+        teamId: 'team-a',
+      }),
+    ).resolves.toMatchObject({
+      role: UserRole.ADMIN,
+    });
+
+    expect(teamFindFirst).toHaveBeenCalledWith({
+      where: {
+        publicId: 'team-a',
+        AND: [
+          {
+            id: {
+              in: ['team-a', 'team-c'],
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+    expect(prisma.task.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            {
+              teamId: {
+                in: ['team-a', 'team-c'],
+              },
+            },
+            {
+              teamId: 'team-a-db',
+            },
+            {
+              completedAt: {
+                gte: new Date('2026-08-15T18:00:00.000Z'),
+                lte: fixedNow,
+              },
+            },
+          ],
+        },
+      }) as Record<string, unknown>,
+    );
+  });
+
+  it('rejects Member Team trend windows before any Team lookup', async () => {
+    const teamFindFirst = jestApi.fn();
+    const { service } = createService({
+      team: {
+        findMany: jestApi.fn().mockResolvedValue([]),
+        findFirst: teamFindFirst,
+      },
+    });
+
+    await expect(
+      service.getTrends(createViewer(UserRole.MEMBER), {
+        days: DashboardTrendDays.SEVEN,
+        teamId: 'team-a',
+      }),
+    ).rejects.toMatchObject({
+      response: { code: APP_ERROR_CODE.FORBIDDEN },
+    });
+    expect(teamFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('hides Teams outside the caller scope from the trend window', async () => {
+    const { service, prisma } = createService({
+      team: {
+        findMany: jestApi.fn().mockResolvedValue([]),
+        findFirst: jestApi.fn().mockResolvedValue(null),
+      },
+    });
+
+    await expect(
+      service.getTrends(createViewer(UserRole.ADMIN), {
+        days: DashboardTrendDays.SEVEN,
+        teamId: 'team-b',
+      }),
+    ).rejects.toMatchObject({
+      response: { code: 'TEAM_NOT_FOUND' },
+    });
+    expect(prisma.task.findMany).not.toHaveBeenCalled();
+  });
 });
