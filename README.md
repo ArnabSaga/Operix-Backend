@@ -163,11 +163,13 @@ All routes are prefixed with:
 
 ### Health, Auth, and Viewer
 
-| Method | Route                              | Purpose                                             |
-| ------ | ---------------------------------- | --------------------------------------------------- |
-| `GET`  | `/health`                          | Health check                                        |
-| `POST` | Better Auth routes under `/auth/*` | Sign in, sign out, session, and auth provider flows |
-| `GET`  | `/viewer/me`                       | Resolve active Operix viewer context                |
+| Method  | Route                              | Purpose                                             |
+| ------- | ---------------------------------- | --------------------------------------------------- |
+| `GET`   | `/health`                          | Health check                                        |
+| `POST`  | Better Auth routes under `/auth/*` | Sign in, sign out, session, and auth provider flows |
+| `GET`   | `/viewer/me`                       | Resolve active Operix viewer context                |
+| `GET`   | `/profile`                         | Read the caller own stored profile                  |
+| `PATCH` | `/profile`                         | Update the caller own name and designation          |
 
 Native Better Auth password reset routes include:
 
@@ -529,6 +531,7 @@ Operix-Backend/
  ┃ ┣ database/               # Prisma module and service
  ┃ ┣ modules/
  ┃ ┃ ┣ auth/                 # Better Auth integration and viewer context
+ ┃ ┃ ┣ profile/              # Self-service profile read and permitted update
  ┃ ┃ ┣ user-management/      # Admin and Member management
  ┃ ┃ ┣ team/                 # Team and TeamMember ownership
  ┃ ┃ ┣ task/                 # Task lifecycle and attachments

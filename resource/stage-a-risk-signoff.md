@@ -190,3 +190,21 @@ Product owner approval: ____________________ Date: ____________
    aggregation, empty scope) and the route returns `401` unauthenticated; a
    destructive integration run was intentionally not performed against the shared
    Neon branch.
+
+## USER-PROFILE-B1 residual notes (2026-12-11)
+
+1. **No avatar write path.** `User.image` is stored and returned read-only.
+   Operix has no file-to-user linkage or avatar lifecycle (replace/delete/storage
+   cleanup), and `/auth/update-user` is disabled by the documented route
+   inventory. Avatar upload needs its own schema and lifecycle decision.
+2. **The reference's Phone and Time Zone are not stored.** They are omitted
+   rather than fabricated; adding them is a product/schema change, not a UI fix.
+3. **Profile metric cards and Recent Activity are not part of the profile
+   contract.** Workload, completion and on-time values belong to Dashboard/KPI/
+   Performance; Activity already has `GET /activity`.
+4. **No isolated integration database was used for this batch.** `TEST_DATABASE_URL`
+   and `OPERIX_DISPOSABLE_DATABASE_ACK` are unset and both env files resolve to
+   the owner's shared Neon database. The profile routes are covered by unit tests
+   plus an in-memory HTTP application (authentication, account status, role,
+   restricted-field rejection and subject-free isolation); no destructive
+   integration run was performed against shared Neon.

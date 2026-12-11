@@ -22,6 +22,7 @@ const sensitiveKeys = new Set([
 const activityMetadataAllowlist: Record<string, ReadonlySet<string>> = {
   ADMIN_STATUS_CHANGED: new Set(['previousStatus', 'newStatus']),
   MEMBER_STATUS_CHANGED: new Set(['previousStatus', 'newStatus']),
+  PROFILE_UPDATED: new Set(['changedFields']),
   TEAM_UPDATED: new Set(['previousName', 'newName']),
   TASK_CREATED: new Set(['referenceCode']),
   TASK_ATTACHMENTS_ADDED: new Set(['fileCount']),

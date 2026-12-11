@@ -202,3 +202,33 @@ no existing response shape, role gate or calculation was changed.
 - The window is fixed server-side; the client cannot request a different one.
   The frontend derives a delta only when the matching previous value is `> 0`;
   otherwise it renders "No prior baseline" rather than `0%`.
+
+## 13. USER-PROFILE-B1 additive contract (2026-12-11)
+
+`GET /api/v1/profile` and `PATCH /api/v1/profile` are additive. No session,
+Viewer, Admin or Member response shape, role gate or workflow changed. The full
+record is `resource/user-profile-b1-handoff.md`.
+
+- Both routes use `ViewerContextGuard`, `AccountStatusGuard` and
+  `OperixRoleGuard` with an explicit `SUPER_ADMIN`/`ADMIN`/`MEMBER` requirement.
+  There is no subject parameter: the service reads the live session identity, so
+  a caller can only read or update their own profile. A suspended or inactive
+  account is stopped by `AccountStatusGuard` before the service runs.
+- Read returns the public User UUID, stored `name`, `email`, `emailVerified`,
+  `image`, `employeeId`, `designation`, `role`, `status`, `passwordSetupRequired`,
+  `createdAt`, `updatedAt`, the current Team summary (`id`, `name` public
+  identifiers) or `null`, the administered Team summaries, and
+  `editableFields: ['name', 'designation']`. Credential and session columns are
+  never selected.
+- Write accepts only `name` (trimmed, 1-120) and `designation` (trimmed, up to
+  120, nullable). The global `ValidationPipe` (`whitelist`,
+  `forbidNonWhitelisted`) rejects any other property with `400` before the
+  service runs, and the service rebuilds the write payload from those two fields.
+  `email`, `employeeId`, `role`, `status`, Team membership, credentials and
+  account lifecycle stay owned by their existing workflows.
+- A successful change writes one `PROFILE_UPDATED` Activity row (actor = self,
+  field names only); a no-op request writes nothing. The Member Activity scope
+  already includes `entityType: 'USER', entityId = self`, so the row is visible
+  to its owner.
+- No schema change and no migration. `User.image` is read-only because Operix
+  has no avatar write path or file-to-user linkage yet; see the handoff.

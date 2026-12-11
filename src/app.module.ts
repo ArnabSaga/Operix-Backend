@@ -20,6 +20,7 @@ import { InventoryModule } from './modules/inventory/inventory.module.js';
 import { ManagementReportModule } from './modules/management-report/management-report.module.js';
 import { NotificationModule } from './modules/notification/notification.module.js';
 import { PerformanceModule } from './modules/performance/performance.module.js';
+import { ProfileModule } from './modules/profile/profile.module.js';
 import { RegistrationModule } from './modules/registration/registration.module.js';
 import { SubmissionModule } from './modules/submission/submission.module.js';
 import { TaskModule } from './modules/task/task.module.js';
@@ -57,6 +58,7 @@ const ENV_FILE_PATHS = [
     TeamModule,
     TodoModule,
     UserManagementModule,
+    ProfileModule,
     TaskModule,
     SubmissionModule,
     NotificationModule,
