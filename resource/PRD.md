@@ -1596,6 +1596,22 @@ Connect unread messages and global unread notifications are different counters
 and are never summed or synchronized silently. A notification remains unread
 until the receiver marks it read, even if the conversation was read.
 
+## 39.3 Connect Team-Channel Ownership (CONNECT-R1)
+
+A TEAM channel is always owned by a user who currently belongs to its Team, so a
+successful creation never produces a channel nobody can manage. An Admin creates
+a TEAM channel as its owner for a Team they administer. A Super Admin may create
+a TEAM channel for any Team, but the Team's current administrator becomes the
+operational owner: the Super Admin is not made a participant and gains no
+message access. Creation is refused when the Team has no active administrator.
+
+Team transfer and Team Admin reassignment immediately change who may read a TEAM
+channel, because read access requires current Team eligibility. They do not
+silently transfer channel ownership. Recovering an orphaned TEAM channel is a
+separate permission that is not yet approved; until it exists, such a channel
+fails closed and needs an explicit product decision. No schema or migration
+change was required.
+
 ---
 
 # 40. Reporting - Two Separate Concepts

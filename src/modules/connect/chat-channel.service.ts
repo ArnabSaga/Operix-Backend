@@ -34,6 +34,7 @@ import { mapChatUser, mapParticipant } from './connect.mapper.js';
 import {
   canCreateChannel,
   canJoinChannel,
+  resolveTeamChannelOwner,
   type ChannelPolicyViewer,
 } from './connect-policy.js';
 import { chatChannelSelect, chatParticipantSelect } from './connect.select.js';
@@ -186,50 +187,89 @@ export class ChatChannelService {
       );
     }
 
-    const conversation = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.chatConversation.create({
+    const ownerId = this.resolveCreationOwner(viewer, team);
+
+    // The conversation, channel row, owner participant and owner read position
+    // commit together. The operational owner is always an eligible participant
+    // so a successful creation cannot leave a channel nobody can manage.
+    const created = await this.prisma.$transaction(async (tx) => {
+      const conversation = await tx.chatConversation.create({
         data: { type: ChatConversationType.CHANNEL },
-        select: { id: true, publicId: true },
+        select: { id: true, publicId: true, createdAt: true },
       });
 
       await tx.chatChannel.create({
         data: {
-          conversationId: created.id,
+          conversationId: conversation.id,
           conversationType: ChatConversationType.CHANNEL,
           name: dto.name,
           description: dto.description ?? null,
           visibility: dto.visibility,
           teamId: team?.id ?? null,
-          ownerId: viewer.userId,
+          ownerId,
         },
       });
 
       await tx.chatParticipant.create({
         data: {
-          conversationId: created.id,
-          userId: viewer.userId,
+          conversationId: conversation.id,
+          userId: ownerId,
           role: ChatParticipantRole.ADMIN,
         },
       });
 
       await tx.chatReadPosition.create({
         data: {
-          conversationId: created.id,
-          userId: viewer.userId,
+          conversationId: conversation.id,
+          userId: ownerId,
           lastReadSequence: 0,
         },
       });
 
-      return created;
+      const channel = await tx.chatChannel.findUniqueOrThrow({
+        where: { conversationId: conversation.id },
+        select: channelWithConversationSelect,
+      });
+      const participants = await tx.chatParticipant.findMany({
+        where: { conversationId: conversation.id },
+        select: chatParticipantSelect,
+        orderBy: [{ role: 'asc' }, { joinedAt: 'asc' }],
+      });
+
+      return { channel, participants };
     });
 
+    // A Super Admin who created a TEAM channel is not a participant, so the
+    // access signal belongs to the operational owner, not the creator.
     await this.publisher.publishConversationAccess(
-      viewer.userId,
-      conversation.publicId,
+      ownerId,
+      created.channel.conversation.publicId,
       true,
     );
 
-    return this.loadDetail(this.prisma, viewer, conversation.publicId);
+    const viewerIsOwner = ownerId === viewer.userId;
+
+    return {
+      id: created.channel.conversation.publicId,
+      name: created.channel.name,
+      description: created.channel.description,
+      visibility: created.channel.visibility,
+      team: created.channel.team
+        ? {
+            id: created.channel.team.publicId,
+            name: created.channel.team.name,
+          }
+        : null,
+      owner: mapChatUser(created.channel.owner),
+      viewerRole: viewerIsOwner ? ChatParticipantRole.ADMIN : null,
+      participants: created.participants.map(mapParticipant),
+      lastMessageAt:
+        created.channel.conversation.lastMessageAt?.toISOString() ?? null,
+      sequenceCounter: created.channel.conversation.sequenceCounter.toString(),
+      lastReadSequence: '0',
+      unreadCount: 0,
+      createdAt: created.channel.conversation.createdAt.toISOString(),
+    };
   }
 
   async updateChannel(
@@ -754,7 +794,13 @@ export class ChatChannelService {
     policy: ChannelPolicyViewer,
     viewer: OperixViewer,
     dto: CreateChannelDto,
-  ): Promise<{ id: string; publicId: string; name: string } | null> {
+  ): Promise<{
+    id: string;
+    publicId: string;
+    name: string;
+    adminId: string;
+    adminStatus: UserStatus;
+  } | null> {
     // `@IsOptional()` accepts an explicit JSON `null`, so normalize it here
     // instead of passing null to a UUID lookup.
     const requestedTeamId = dto.teamId ?? undefined;
@@ -780,7 +826,13 @@ export class ChatChannelService {
 
     const team = await this.prisma.team.findUnique({
       where: { publicId: requestedTeamId },
-      select: { id: true, publicId: true, name: true },
+      select: {
+        id: true,
+        publicId: true,
+        name: true,
+        adminId: true,
+        admin: { select: { status: true } },
+      },
     });
 
     if (!team) {
@@ -802,7 +854,45 @@ export class ChatChannelService {
       );
     }
 
-    return team;
+    return {
+      id: team.id,
+      publicId: team.publicId,
+      name: team.name,
+      adminId: team.adminId,
+      adminStatus: team.admin.status,
+    };
+  }
+
+  /**
+   * A Super Admin may create a TEAM channel for a Team they do not administer,
+   * but must not become a participant in it. The Team's current administrator
+   * becomes the operational owner. When that administrator cannot own the
+   * channel, creation is refused instead of committing an orphaned channel.
+   */
+  private resolveCreationOwner(
+    viewer: OperixViewer,
+    team: { adminId: string; adminStatus: UserStatus } | null,
+  ): string {
+    if (!team) {
+      return viewer.userId;
+    }
+
+    const ownerId = resolveTeamChannelOwner({
+      viewerId: viewer.userId,
+      viewerRole: viewer.role,
+      teamAdminId: team.adminId,
+      teamAdminStatus: team.adminStatus,
+    });
+
+    if (!ownerId) {
+      throw new AppException(
+        HttpStatus.CONFLICT,
+        CONNECT_ERROR_CODE.CHANNEL_TEAM_ADMIN_UNAVAILABLE,
+        'This Team has no active administrator who can own the channel.',
+      );
+    }
+
+    return ownerId;
   }
 
   private async findChannelByConversationPublicId(

@@ -218,3 +218,41 @@ export function isChannelAdmin(
 
   return viewerRole === ChatParticipantRole.ADMIN;
 }
+
+export interface TeamChannelOwnerInput {
+  viewerId: string;
+  viewerRole: UserRole;
+  teamAdminId: string;
+  teamAdminStatus: UserStatus;
+}
+
+/**
+ * CONNECT-R1 — operational owner for a newly created TEAM channel.
+ *
+ * The B2 creation contract makes the creator the owner and participant. That is
+ * correct for an ADMIN who administers the Team, but a SUPER_ADMIN may create a
+ * TEAM channel for a Team they do not administer. Keeping the Super Admin as
+ * owner would produce an owner who can never pass the live Team gate and can
+ * therefore never read, rename, invite or transfer the channel.
+ *
+ * A Super Admin must not receive implicit message access, so the only safe
+ * owner is the Team's current administrator: they already belong to the Team
+ * and could have created the channel themselves under the approved policy.
+ *
+ * Returns `null` when the Team's administrator is not ACTIVE, because creating
+ * the channel would leave it unmanageable. This helper only selects an eligible
+ * existing owner; it grants no new authority to anyone.
+ */
+export function resolveTeamChannelOwner(
+  input: TeamChannelOwnerInput,
+): string | null {
+  if (input.viewerRole === UserRole.ADMIN) {
+    return input.viewerId;
+  }
+
+  if (input.teamAdminId === input.viewerId) {
+    return input.viewerId;
+  }
+
+  return input.teamAdminStatus === UserStatus.ACTIVE ? input.teamAdminId : null;
+}

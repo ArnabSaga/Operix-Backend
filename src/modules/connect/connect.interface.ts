@@ -228,7 +228,12 @@ export interface ChatChannelDetailResponse {
   visibility: ChatChannelVisibility;
   team: ChatTeamSummary | null;
   owner: ChatUserSummary;
-  viewerRole: ChatParticipantRole;
+  /**
+   * `null` only when the caller created a TEAM channel as a Super Admin without
+   * becoming a participant; such a creator has no channel role and no message
+   * access. Every authorized channel reader receives their real role.
+   */
+  viewerRole: ChatParticipantRole | null;
   participants: ChatParticipantResponse[];
   lastMessageAt: string | null;
   sequenceCounter: string;

@@ -453,3 +453,34 @@ verification results and limitations.
 
 See `resource/connect-ai1-handoff.md` for the full design, contract,
 verification results and limitations.
+
+## 20. CONNECT-R1 Team-channel ownership contract (2026-12-14)
+
+- An ADMIN who administers a Team still creates a TEAM channel as its owner and
+  `ADMIN` participant. A SUPER_ADMIN may still create a TEAM channel for any
+  Team, but the Team's current administrator becomes the operational owner. The
+  Super Admin is not added as a participant, receives no message access, and
+  cannot self-join the channel.
+- A Super Admin-created TEAM channel is therefore manageable even though its
+  creator cannot read it. The create response reports `viewerRole: null` for that
+  creator, matching the existing channel-list contract. Public UUIDs and every
+  other response field are unchanged.
+- Creation is refused with
+  `409 CONNECT_CHANNEL_TEAM_ADMIN_UNAVAILABLE` when the Team administrator is
+  not `ACTIVE`. The transaction writes the conversation, channel row, owner
+  participant and owner read position atomically, so a committed creation can
+  never leave an invalid owner or an unmanageable channel.
+- Team transfer, Admin reassignment, channel ownership transfer, PRIVATE and
+  ORGANIZATION authorization and the live Team read gate are unchanged. A member
+  who loses Team eligibility still loses read and send access immediately, even
+  while the stale participant row remains.
+- Recovery of orphaned TEAM-channel ownership is **not implemented**. It requires
+  a new permission limited to the Team's current administrator for that Team's
+  TEAM channels, with no message-history access, no PRIVATE/DM scope and no
+  global Super Admin recovery. The exact proposal is recorded in
+  `resource/connect-r1-handoff.md` §4 and needs owner approval.
+- No schema, migration, Redis dependency, frontend, notification, AI or real-time
+  redesign change was added.
+
+See `resource/connect-r1-handoff.md` for the defect reproduction, corrected
+behavior, verification results and residual limitations.

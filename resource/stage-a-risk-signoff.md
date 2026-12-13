@@ -453,3 +453,37 @@ Product owner approval: ____________________ Date: ____________
 10. **Verification used a disposable local cluster.** CONNECT-AI1 unit and
     integration suites ran against a throwaway PostgreSQL 18.1 database; the
     shared Neon database and `.env.test.local` were never contacted or modified.
+
+## CONNECT-R1 residual notes (2026-12-14)
+
+1. **Orphaned TEAM-channel ownership remains unrecoverable.** A Super Admin no
+   longer becomes an invalid owner at creation, but an owner who later loses
+   Team eligibility still cannot transfer the channel. The exact recovery
+   permission (current Team administrator, that Team's TEAM channels only, no
+   message access) is proposed in `connect-r1-handoff.md` §4 and is deliberately
+   not implemented pending owner approval.
+2. **Team Admin reassignment does not move channel ownership.** The new Team
+   Admin inherits Team tasks and Team management, not channel administration.
+   Granting automatic channel ownership would be a new privilege over channel
+   membership, so nothing was changed.
+3. **Stale membership rows are retained.** After a Team transfer the
+   `chat_participant` and `chat_read_position` rows survive, as recorded for
+   CONNECT-B3/B4. They grant nothing because every read and write re-checks live
+   Team eligibility, but a retention policy is still an open product decision.
+4. **A Super Admin cannot reopen a Team channel they created.** This is the
+   intended consequence of "no implicit message access". They receive the create
+   response and nothing else; only the Team administrator owns and reads it.
+5. **`viewerRole` is nullable in the channel detail response.** It is `null` only
+   for a non-participant creator of a TEAM channel. The channel-list contract
+   already allowed `null`; consumers must not assume a string there.
+6. **Creation is not idempotent.** The post-commit 404 defect is removed, but a
+   retried create after a lost response still creates a second channel. No
+   idempotency key exists in the schema and no migration was allowed.
+7. **Revocation remains single-instance.** CONNECT-R1 did not add Redis or a
+   shared bus; cross-instance eviction is still not guaranteed.
+8. **The pre-existing task integration failure is unchanged.**
+   `tests/integration/modules/tasks/team-responsibility.spec.ts:498` still expects
+   2 and receives 3. CONNECT-R1 did not touch the task module or weaken the test.
+9. **Verification used a disposable local cluster.** CONNECT-R1 unit and
+   integration suites ran against throwaway PostgreSQL 18.1 databases; the shared
+   Neon database and `.env.test.local` were never contacted or modified.

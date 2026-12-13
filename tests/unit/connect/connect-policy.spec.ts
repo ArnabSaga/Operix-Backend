@@ -11,6 +11,7 @@ import {
   evaluateDirectMessageEligibility,
   isChannelAdmin,
   isTeamScopedForViewer,
+  resolveTeamChannelOwner,
   type ChannelPolicyViewer,
   type DirectMessageTarget,
   type DirectMessageViewer,
@@ -327,5 +328,71 @@ describe('CONNECT-B2 channel policy', () => {
       false,
     );
     expect(isChannelAdmin('other', channel, null)).toBe(false);
+  });
+});
+
+describe('CONNECT-R1 TEAM channel creation owner', () => {
+  it('keeps an ADMIN creator as the operational owner', () => {
+    expect(
+      resolveTeamChannelOwner({
+        viewerId: 'admin-a',
+        viewerRole: UserRole.ADMIN,
+        teamAdminId: 'admin-a',
+        teamAdminStatus: UserStatus.ACTIVE,
+      }),
+    ).toBe('admin-a');
+
+    // The creator's own inactive row is still refused by the account guard,
+    // never by granting the channel to somebody else silently.
+    expect(
+      resolveTeamChannelOwner({
+        viewerId: 'admin-a',
+        viewerRole: UserRole.ADMIN,
+        teamAdminId: 'admin-a',
+        teamAdminStatus: UserStatus.SUSPENDED,
+      }),
+    ).toBe('admin-a');
+  });
+
+  it('assigns a Super Admin-created TEAM channel to the active Team Admin', () => {
+    expect(
+      resolveTeamChannelOwner({
+        viewerId: 'sa',
+        viewerRole: UserRole.SUPER_ADMIN,
+        teamAdminId: 'admin-a',
+        teamAdminStatus: UserStatus.ACTIVE,
+      }),
+    ).toBe('admin-a');
+  });
+
+  it('returns no owner when the Team Admin cannot own the channel', () => {
+    expect(
+      resolveTeamChannelOwner({
+        viewerId: 'sa',
+        viewerRole: UserRole.SUPER_ADMIN,
+        teamAdminId: 'admin-a',
+        teamAdminStatus: UserStatus.SUSPENDED,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveTeamChannelOwner({
+        viewerId: 'sa',
+        viewerRole: UserRole.SUPER_ADMIN,
+        teamAdminId: 'admin-a',
+        teamAdminStatus: UserStatus.INACTIVE,
+      }),
+    ).toBeNull();
+  });
+
+  it('keeps a Super Admin who is also the Team Admin as owner', () => {
+    expect(
+      resolveTeamChannelOwner({
+        viewerId: 'sa',
+        viewerRole: UserRole.SUPER_ADMIN,
+        teamAdminId: 'sa',
+        teamAdminStatus: UserStatus.ACTIVE,
+      }),
+    ).toBe('sa');
   });
 });
