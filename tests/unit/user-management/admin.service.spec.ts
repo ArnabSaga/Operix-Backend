@@ -3,6 +3,7 @@ import { UserRole, UserStatus } from '../../../generated/prisma/enums';
 import { PrismaService } from '../../../src/database/prisma.service';
 import { AccountProvisioningService } from '../../../src/modules/user-management/account-provisioning.service';
 import { AdminService } from '../../../src/modules/user-management/admin/admin.service';
+import { createSubscriptionStub } from '../../support/connect/subscription.stub';
 import {
   USER_MANAGEMENT_ACTIVITY,
   USER_MANAGEMENT_ERROR_CODE,
@@ -63,6 +64,7 @@ describe('AdminService', () => {
       prisma as unknown as PrismaService,
       {} as AccountProvisioningService,
       {} as MailService,
+      createSubscriptionStub(),
     );
 
     await expect(
@@ -111,6 +113,7 @@ describe('AdminService', () => {
       prisma as unknown as PrismaService,
       {} as AccountProvisioningService,
       {} as MailService,
+      createSubscriptionStub(),
     );
 
     try {
@@ -160,6 +163,7 @@ describe('AdminService', () => {
       prisma as unknown as PrismaService,
       provisioner as unknown as AccountProvisioningService,
       mailService as unknown as MailService,
+      createSubscriptionStub(),
     );
 
     await service.createAdmin(viewer, {
@@ -216,6 +220,7 @@ describe('AdminService', () => {
       prisma as unknown as PrismaService,
       provisioner as unknown as AccountProvisioningService,
       mailService as unknown as MailService,
+      createSubscriptionStub(),
     );
 
     await expect(
@@ -270,6 +275,7 @@ describe('AdminService', () => {
       prisma as unknown as PrismaService,
       provisioner as unknown as AccountProvisioningService,
       mailService as unknown as MailService,
+      createSubscriptionStub(),
     );
 
     await expect(

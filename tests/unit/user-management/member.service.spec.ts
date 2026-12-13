@@ -4,6 +4,7 @@ import { PrismaService } from '../../../src/database/prisma.service';
 import { TeamService } from '../../../src/modules/team/team.service';
 import { AccountProvisioningService } from '../../../src/modules/user-management/account-provisioning.service';
 import { MemberService } from '../../../src/modules/user-management/member/member.service';
+import { createSubscriptionStub } from '../../support/connect/subscription.stub';
 import {
   buildManagedMemberWhere,
   buildMemberListWhere,
@@ -158,6 +159,7 @@ describe('MemberService', () => {
       {} as AccountProvisioningService,
       {} as TeamService,
       {} as MailService,
+      createSubscriptionStub(),
     );
   }
 
@@ -194,6 +196,7 @@ describe('MemberService', () => {
       {} as AccountProvisioningService,
       {} as TeamService,
       {} as MailService,
+      createSubscriptionStub(),
     );
   }
 
@@ -279,6 +282,7 @@ describe('MemberService', () => {
       provisioner as unknown as AccountProvisioningService,
       {} as TeamService,
       mailService as unknown as MailService,
+      createSubscriptionStub(),
     );
 
     await service.createMember(createViewer(UserRole.SUPER_ADMIN), {
@@ -336,6 +340,7 @@ describe('MemberService', () => {
       provisioner as unknown as AccountProvisioningService,
       {} as TeamService,
       mailService as unknown as MailService,
+      createSubscriptionStub(),
     );
 
     await expect(
@@ -355,6 +360,7 @@ describe('MemberService', () => {
       {} as AccountProvisioningService,
       {} as TeamService,
       {} as MailService,
+      createSubscriptionStub(),
     );
 
     try {
@@ -381,6 +387,7 @@ describe('MemberService', () => {
       {} as AccountProvisioningService,
       {} as TeamService,
       {} as MailService,
+      createSubscriptionStub(),
     );
 
     try {

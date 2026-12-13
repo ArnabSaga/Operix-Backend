@@ -297,6 +297,62 @@ export function validateEnvironment(
     30_000,
   );
 
+  const connectPresenceAwayAfterMs = parsePositiveInteger(
+    environment.CONNECT_PRESENCE_AWAY_AFTER_MS,
+    'CONNECT_PRESENCE_AWAY_AFTER_MS',
+    300_000,
+  );
+  const connectPresenceOfflineGraceMs = parsePositiveInteger(
+    environment.CONNECT_PRESENCE_OFFLINE_GRACE_MS,
+    'CONNECT_PRESENCE_OFFLINE_GRACE_MS',
+    30_000,
+  );
+  const connectTypingTtlMs = parsePositiveInteger(
+    environment.CONNECT_TYPING_TTL_MS,
+    'CONNECT_TYPING_TTL_MS',
+    6_000,
+  );
+  const connectMaintenanceIntervalMs = parsePositiveInteger(
+    environment.CONNECT_MAINTENANCE_INTERVAL_MS,
+    'CONNECT_MAINTENANCE_INTERVAL_MS',
+    15_000,
+  );
+  const connectSessionRevalidationIntervalMs = parsePositiveInteger(
+    environment.CONNECT_SESSION_REVALIDATION_INTERVAL_MS,
+    'CONNECT_SESSION_REVALIDATION_INTERVAL_MS',
+    60_000,
+  );
+  const connectMaxConnectionsPerUser = parsePositiveInteger(
+    environment.CONNECT_MAX_CONNECTIONS_PER_USER,
+    'CONNECT_MAX_CONNECTIONS_PER_USER',
+    10,
+  );
+  const connectMaxSubscriptionsPerSocket = parsePositiveInteger(
+    environment.CONNECT_MAX_SUBSCRIPTIONS_PER_SOCKET,
+    'CONNECT_MAX_SUBSCRIPTIONS_PER_SOCKET',
+    200,
+  );
+  const connectMaxHttpBufferSize = parsePositiveInteger(
+    environment.CONNECT_MAX_HTTP_BUFFER_SIZE,
+    'CONNECT_MAX_HTTP_BUFFER_SIZE',
+    65_536,
+  );
+  const connectMessageRateLimit = parsePositiveInteger(
+    environment.CONNECT_MESSAGE_RATE_LIMIT,
+    'CONNECT_MESSAGE_RATE_LIMIT',
+    60,
+  );
+  const connectTypingRateLimit = parsePositiveInteger(
+    environment.CONNECT_TYPING_RATE_LIMIT,
+    'CONNECT_TYPING_RATE_LIMIT',
+    120,
+  );
+  const connectSubscribeRateLimit = parsePositiveInteger(
+    environment.CONNECT_SUBSCRIBE_RATE_LIMIT,
+    'CONNECT_SUBSCRIBE_RATE_LIMIT',
+    120,
+  );
+
   if (aiEnabled && aiProvider !== GEMINI_PROVIDER_NAME) {
     throw new Error(
       `AI_PROVIDER must be "${GEMINI_PROVIDER_NAME}" when AI_ENABLED is true`,
@@ -366,5 +422,18 @@ export function validateEnvironment(
     GEMINI_MODEL: geminiModel,
 
     AI_TIMEOUT_MS: aiTimeoutMs,
+
+    CONNECT_PRESENCE_AWAY_AFTER_MS: connectPresenceAwayAfterMs,
+    CONNECT_PRESENCE_OFFLINE_GRACE_MS: connectPresenceOfflineGraceMs,
+    CONNECT_TYPING_TTL_MS: connectTypingTtlMs,
+    CONNECT_MAINTENANCE_INTERVAL_MS: connectMaintenanceIntervalMs,
+    CONNECT_SESSION_REVALIDATION_INTERVAL_MS:
+      connectSessionRevalidationIntervalMs,
+    CONNECT_MAX_CONNECTIONS_PER_USER: connectMaxConnectionsPerUser,
+    CONNECT_MAX_SUBSCRIPTIONS_PER_SOCKET: connectMaxSubscriptionsPerSocket,
+    CONNECT_MAX_HTTP_BUFFER_SIZE: connectMaxHttpBufferSize,
+    CONNECT_MESSAGE_RATE_LIMIT: connectMessageRateLimit,
+    CONNECT_TYPING_RATE_LIMIT: connectTypingRateLimit,
+    CONNECT_SUBSCRIBE_RATE_LIMIT: connectSubscribeRateLimit,
   };
 }

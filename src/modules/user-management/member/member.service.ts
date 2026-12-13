@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '../../../../generated/prisma/client.js';
-import { UserRole } from '../../../../generated/prisma/enums.js';
+import { UserRole, UserStatus } from '../../../../generated/prisma/enums.js';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { writeActivity } from '../../../shared/activity/activity-write.js';
 import type { OperixViewer } from '../../../shared/auth/viewer.interface.js';
@@ -13,6 +13,7 @@ import {
   normalizePagination,
 } from '../../../shared/pagination/pagination.helper.js';
 import { TeamService } from '../../team/team.service.js';
+import { ConnectSubscriptionService } from '../../connect/realtime/connect-subscription.service.js';
 import { AccountProvisioningService } from '../account-provisioning.service.js';
 import {
   USER_MANAGEMENT_ACTIVITY,
@@ -44,6 +45,7 @@ export class MemberService {
     private readonly provisioner: AccountProvisioningService,
     private readonly teamService: TeamService,
     private readonly mailService: MailService,
+    private readonly connectSubscriptions: ConnectSubscriptionService,
   ) {}
 
   async createMember(
@@ -218,7 +220,7 @@ export class MemberService {
     memberId: string,
     dto: UpdateMemberStatusDto,
   ): Promise<SafeUserResponse> {
-    return this.prisma.$transaction(async (tx) => {
+    const outcome = await this.prisma.$transaction(async (tx) => {
       const member = await tx.user.findFirst({
         where: {
           publicId: memberId,
@@ -232,7 +234,11 @@ export class MemberService {
       }
 
       if (member.status === dto.status) {
-        return mapSafeUser(member);
+        return {
+          response: mapSafeUser(member),
+          memberId: member.id,
+          revoked: false,
+        };
       }
 
       const updated = await tx.user.update({
@@ -255,8 +261,20 @@ export class MemberService {
         },
       });
 
-      return mapSafeUser(updated);
+      return {
+        response: mapSafeUser(updated),
+        memberId: member.id,
+        revoked: dto.status !== UserStatus.ACTIVE,
+      };
     });
+
+    // Reject new connections is guaranteed by the handshake status check; this
+    // closes the connections that already exist.
+    if (outcome.revoked) {
+      await this.connectSubscriptions.revokeUser(outcome.memberId);
+    }
+
+    return outcome.response;
   }
 
   transferMember(

@@ -49,6 +49,7 @@ import {
 import { countUnreadByConversation } from './chat-unread.helper.js';
 import type { ListRecipientQueryDto } from './dto/list-recipient-query.dto.js';
 import type { CreateDirectConversationDto } from './dto/create-direct-conversation.dto.js';
+import { ConnectEventPublisher } from './realtime/connect-event.publisher.js';
 
 const conversationListSelect = {
   id: true,
@@ -95,6 +96,7 @@ export class ChatConversationService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: ChatAccessService,
+    private readonly publisher: ConnectEventPublisher,
   ) {}
 
   async listRecipients(
@@ -328,10 +330,24 @@ export class ChatConversationService {
         throw conversationNotFound();
       }
 
-      return {
-        conversation: await this.decorateConversation(row, viewer.userId),
-        created: result.created,
-      };
+      const conversation = await this.decorateConversation(row, viewer.userId);
+
+      if (result.created) {
+        // A new direct conversation becomes visible to the other participant's
+        // open tabs without waiting for a refetch.
+        await this.publisher.publishConversationAccess(
+          viewer.userId,
+          conversation.id,
+          true,
+        );
+        await this.publisher.publishConversationAccess(
+          target.id,
+          conversation.id,
+          true,
+        );
+      }
+
+      return { conversation, created: result.created };
     } catch (error) {
       if (isUniqueViolation(error)) {
         // A concurrent request won the canonical `(LEAST, GREATEST)` pair

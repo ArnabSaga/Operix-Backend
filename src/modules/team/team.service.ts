@@ -35,10 +35,14 @@ import type {
   TeamDirectoryTotals,
 } from './team.interface.js';
 import { mapTeamResponse } from './team.mapper.js';
+import { ConnectSubscriptionService } from '../connect/realtime/connect-subscription.service.js';
 
 @Injectable()
 export class TeamService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly connectSubscriptions: ConnectSubscriptionService,
+  ) {}
 
   async createTeam(
     viewer: OperixViewer,
@@ -338,62 +342,78 @@ export class TeamService {
     teamId: string,
     dto: ReassignTeamAdminDto,
   ): Promise<SafeTeamResponse> {
-    return runSerializableTransaction(this.prisma, async (tx) => {
-      const team = await tx.team.findFirst({
-        where: {
-          publicId: teamId,
-          ...buildTeamScopeWhere(viewer),
-        },
-        select: teamSelect,
-      });
+    const outcome = await runSerializableTransaction(
+      this.prisma,
+      async (tx) => {
+        const team = await tx.team.findFirst({
+          where: {
+            publicId: teamId,
+            ...buildTeamScopeWhere(viewer),
+          },
+          select: teamSelect,
+        });
 
-      if (!team) {
-        throw this.teamNotFound();
-      }
+        if (!team) {
+          throw this.teamNotFound();
+        }
 
-      const nextAdminId = await this.resolveActiveAdminId(tx, dto.adminId);
-      if (team.adminId === nextAdminId) {
-        throw new AppException(
-          HttpStatus.CONFLICT,
-          TEAM_ERROR_CODE.TEAM_ALREADY_ASSIGNED_TO_ADMIN,
-          'Team is already assigned to this Admin.',
-        );
-      }
+        const nextAdminId = await this.resolveActiveAdminId(tx, dto.adminId);
+        if (team.adminId === nextAdminId) {
+          throw new AppException(
+            HttpStatus.CONFLICT,
+            TEAM_ERROR_CODE.TEAM_ALREADY_ASSIGNED_TO_ADMIN,
+            'Team is already assigned to this Admin.',
+          );
+        }
 
-      const updated = await tx.team.update({
-        where: {
-          id: team.id,
-        },
-        data: {
-          adminId: nextAdminId,
-        },
-        select: teamSelect,
-      });
+        const updated = await tx.team.update({
+          where: {
+            id: team.id,
+          },
+          data: {
+            adminId: nextAdminId,
+          },
+          select: teamSelect,
+        });
 
-      await writeActivity(tx, {
-        actorId: viewer.userId,
-        action: TEAM_ACTIVITY.TEAM_ADMIN_REASSIGNED,
-        entityType: 'TEAM',
-        entityId: team.id,
-        metadata: {
-          teamId,
+        await writeActivity(tx, {
+          actorId: viewer.userId,
+          action: TEAM_ACTIVITY.TEAM_ADMIN_REASSIGNED,
+          entityType: 'TEAM',
+          entityId: team.id,
+          metadata: {
+            teamId,
+            previousAdminId: team.adminId,
+            newAdminId: nextAdminId,
+          },
+        });
+
+        await createNotification(tx, {
+          receiverId: nextAdminId,
+          actorId: viewer.userId,
+          type: TEAM_NOTIFICATION.TEAM_ADMIN_REASSIGNED,
+          title: 'Team responsibility assigned',
+          body: 'You have been assigned responsibility for a team.',
+          targetType: 'TEAM',
+          targetId: team.id,
+        });
+
+        return {
+          response: mapTeamResponse(updated),
           previousAdminId: team.adminId,
-          newAdminId: nextAdminId,
-        },
-      });
+          teamInternalId: team.id,
+        };
+      },
+    );
 
-      await createNotification(tx, {
-        receiverId: nextAdminId,
-        actorId: viewer.userId,
-        type: TEAM_NOTIFICATION.TEAM_ADMIN_REASSIGNED,
-        title: 'Team responsibility assigned',
-        body: 'You have been assigned responsibility for a team.',
-        targetType: 'TEAM',
-        targetId: team.id,
-      });
+    // The previous Admin lost administration authority over this Team, so its
+    // live Team-channel subscriptions are no longer authorized.
+    await this.connectSubscriptions.revokeTeamChannels(
+      outcome.previousAdminId,
+      outcome.teamInternalId,
+    );
 
-      return mapTeamResponse(updated);
-    });
+    return outcome.response;
   }
 
   async assignMember(
@@ -491,7 +511,7 @@ export class TeamService {
     targetTeamId: string,
   ): Promise<SafeTeamResponse> {
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const outcome = await this.prisma.$transaction(async (tx) => {
         const member = await tx.user.findFirst({
           where: {
             publicId: memberId,
@@ -585,8 +605,19 @@ export class TeamService {
           select: teamSelect,
         });
 
-        return mapTeamResponse(updatedTeam);
+        return {
+          response: mapTeamResponse(updatedTeam),
+          memberId: member.id,
+          previousTeamId: currentMembership.teamId,
+        };
       });
+
+      await this.connectSubscriptions.revokeTeamChannels(
+        outcome.memberId,
+        outcome.previousTeamId,
+      );
+
+      return outcome.response;
     } catch (error) {
       throw mapTransferRace(error);
     }

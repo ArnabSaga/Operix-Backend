@@ -62,6 +62,19 @@ function createConfig(
     rateLimit: {
       apiSecret: 'api-rate-limit-secret-at-least-32-characters',
     },
+    connect: {
+      presenceAwayAfterMs: 300_000,
+      presenceOfflineGraceMs: 30_000,
+      typingTtlMs: 6_000,
+      maintenanceIntervalMs: 15_000,
+      sessionRevalidationIntervalMs: 60_000,
+      maxConnectionsPerUser: 10,
+      maxSubscriptionsPerSocket: 200,
+      maxHttpBufferSizeBytes: 65_536,
+      messageRateLimit: 60,
+      typingRateLimit: 120,
+      subscribeRateLimit: 120,
+    },
   };
 
   return new ConfigService(configuration);

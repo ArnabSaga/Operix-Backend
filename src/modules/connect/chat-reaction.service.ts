@@ -11,6 +11,7 @@ import {
 import type { ReactionMutationResponse } from './connect.interface.js';
 import { aggregateReactions } from './connect.mapper.js';
 import { assertReactionEmoji } from './dto/add-reaction.dto.js';
+import { ConnectEventPublisher } from './realtime/connect-event.publisher.js';
 
 /**
  * Reactions are idempotent by construction: the primary key is
@@ -22,6 +23,7 @@ export class ChatReactionService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: ChatAccessService,
+    private readonly publisher: ConnectEventPublisher,
   ) {}
 
   async addReaction(
@@ -59,9 +61,19 @@ export class ChatReactionService {
       }
     }
 
+    const reactions = await this.loadReactionSummary(messageId, viewer.userId);
+    await this.publish(
+      conversationPublicId,
+      messagePublicId,
+      viewer.userId,
+      emoji,
+      'ADDED',
+      reactions,
+    );
+
     return {
       messageId: messagePublicId,
-      reactions: await this.loadReactionSummary(messageId, viewer.userId),
+      reactions,
     };
   }
 
@@ -80,14 +92,46 @@ export class ChatReactionService {
       messagePublicId,
     );
 
-    await this.prisma.chatReaction.deleteMany({
+    const removed = await this.prisma.chatReaction.deleteMany({
       where: { messageId, userId: viewer.userId, emoji },
     });
 
+    const reactions = await this.loadReactionSummary(messageId, viewer.userId);
+
+    if (removed.count > 0) {
+      await this.publish(
+        conversationPublicId,
+        messagePublicId,
+        viewer.userId,
+        emoji,
+        'REMOVED',
+        reactions,
+      );
+    }
+
     return {
       messageId: messagePublicId,
-      reactions: await this.loadReactionSummary(messageId, viewer.userId),
+      reactions,
     };
+  }
+
+  /** Broadcasts a committed reaction change; failures never fail the mutation. */
+  private async publish(
+    conversationPublicId: string,
+    messagePublicId: string,
+    actorUserId: string,
+    emoji: string,
+    action: 'ADDED' | 'REMOVED',
+    reactions: Awaited<ReturnType<ChatReactionService['loadReactionSummary']>>,
+  ): Promise<void> {
+    await this.publisher.publishReactionChanged({
+      conversationPublicId,
+      messageId: messagePublicId,
+      actorUserId,
+      emoji,
+      action,
+      reactions,
+    });
   }
 
   private async resolveAuthorizedMessage(

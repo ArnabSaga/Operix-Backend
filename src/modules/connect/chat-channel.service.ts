@@ -42,6 +42,8 @@ import type { CreateChannelDto } from './dto/create-channel.dto.js';
 import type { ListChannelQueryDto } from './dto/list-channel-query.dto.js';
 import type { TransferChannelOwnershipDto } from './dto/transfer-channel-ownership.dto.js';
 import type { UpdateChannelDto } from './dto/update-channel.dto.js';
+import { ConnectEventPublisher } from './realtime/connect-event.publisher.js';
+import { ConnectSubscriptionService } from './realtime/connect-subscription.service.js';
 
 const channelWithConversationSelect = {
   ...chatChannelSelect,
@@ -75,6 +77,8 @@ export class ChatChannelService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: ChatAccessService,
+    private readonly publisher: ConnectEventPublisher,
+    private readonly subscriptions: ConnectSubscriptionService,
   ) {}
 
   async listChannels(
@@ -219,6 +223,12 @@ export class ChatChannelService {
       return created;
     });
 
+    await this.publisher.publishConversationAccess(
+      viewer.userId,
+      conversation.publicId,
+      true,
+    );
+
     return this.loadDetail(this.prisma, viewer, conversation.publicId);
   }
 
@@ -257,6 +267,10 @@ export class ChatChannelService {
         ...(description === undefined ? {} : { description }),
       },
     });
+
+    if (name !== undefined) {
+      this.publisher.publishConversationDescriptor(conversationPublicId, name);
+    }
 
     return this.loadDetail(this.prisma, viewer, conversationPublicId);
   }
@@ -311,6 +325,8 @@ export class ChatChannelService {
     });
 
     if (!existing) {
+      let joined = false;
+
       try {
         await this.prisma.$transaction(async (tx) => {
           const conversation = await tx.chatConversation.findUniqueOrThrow({
@@ -343,10 +359,20 @@ export class ChatChannelService {
             update: {},
           });
         });
+
+        joined = true;
       } catch (error) {
         if (!isUniqueViolation(error)) {
           throw error;
         }
+      }
+
+      if (joined) {
+        await this.publisher.publishConversationAccess(
+          viewer.userId,
+          channel.conversation.publicId,
+          true,
+        );
       }
     }
 
@@ -421,6 +447,8 @@ export class ChatChannelService {
     });
 
     if (!existing) {
+      let added = false;
+
       try {
         await this.prisma.$transaction(async (tx) => {
           const current = await tx.chatConversation.findUniqueOrThrow({
@@ -451,10 +479,20 @@ export class ChatChannelService {
             update: {},
           });
         });
+
+        added = true;
       } catch (error) {
         if (!isUniqueViolation(error)) {
           throw error;
         }
+      }
+
+      if (added) {
+        await this.publisher.publishConversationAccess(
+          target.id,
+          conversationPublicId,
+          true,
+        );
       }
     }
 
@@ -518,6 +556,10 @@ export class ChatChannelService {
     }
 
     await this.removeMembership(conversation.id, target.id);
+    await this.subscriptions.evictFromConversation(
+      target.id,
+      conversationPublicId,
+    );
 
     return this.loadDetail(this.prisma, viewer, conversationPublicId);
   }
@@ -541,6 +583,10 @@ export class ChatChannelService {
     }
 
     await this.removeMembership(conversation.id, viewer.userId);
+    await this.subscriptions.evictFromConversation(
+      viewer.userId,
+      conversationPublicId,
+    );
 
     return { left: true };
   }

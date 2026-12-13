@@ -292,3 +292,46 @@ Product owner approval: ____________________ Date: ____________
 10. **Open product decisions:** notification scope, retention, AI-summary quota,
     presence visibility beyond `EVERYONE`/`NOBODY`, and a persistent CI test
     database.
+
+## CONNECT-B3 residual notes (2026-12-14)
+
+1. **The real-time transport is single-instance only.** Presence, typing, room
+   membership and socket rate limits live in process memory. Two Node instances
+   would not share them, and the account/Team revocation hooks would not reach
+   sockets held by another instance. Distributed readiness is blocked until a
+   long-lived host and a shared adapter/bus are approved; no Redis code or
+   production infrastructure change is included.
+2. **The production host is unresolved.** `vercel.json` contains cron entries,
+   and the deployment documentation does not guarantee a persistent Node
+   process. A serverless target cannot hold the WebSocket upgrade, so the
+   transport is validated for local and single-instance use only.
+3. **Cross-instance revocation is not guaranteed.** Account suspension and Team
+   transfer evict sockets synchronously on the handling instance, and every event
+   re-resolves the viewer, but another instance would only converge after its own
+   revalidation interval. This is a limitation, not an accepted security claim
+   for multi-instance deployment.
+4. **Stale Connect membership rows are preserved.** Losing Team membership stops
+   delivery and denies every action through live eligibility checks, but
+   `chat_participant` and `chat_read_position` rows are not deleted. Retention or
+   cleanup needs its own product decision and audit trail.
+5. **Team-channel ownership recovery is still unimplemented.** An owner who loses
+   Team eligibility cannot transfer the channel. A narrowly scoped recovery
+   permission for the Team Admin is proposed in the B3 handoff and requires a
+   product decision.
+6. **Real-time rate limits are not persistent.** They are fixed-window,
+   per-process counters. A database-backed per-user budget would need a new table
+   or enum value that was not authorized.
+7. **No notification delivery exists.** The post-commit publisher and the
+   `CHAT_CONVERSATION` public reference are ready, but annotation of notification
+   types and DM/mention policy remains a separate stage.
+8. **Socket delivery is best effort.** PostgreSQL is authoritative; a client that
+   misses a packet or disconnects must recover with the REST `after` cursor and
+   deduplicate by public message id. Socket.IO connection-state recovery is not
+   enabled.
+9. **Verification used disposable local clusters.** The real-time suite and the
+   non-task integration suites ran against throwaway PostgreSQL 18 clusters; the
+   shared Neon database and `.env.test.local` were never contacted or modified.
+10. **The pre-existing task integration failure is unchanged.**
+    `tests/integration/modules/tasks/team-responsibility.spec.ts:498` still
+    expects 2 and receives 3 on the current date. The task module was verified on
+    its own freshly migrated database (168/169) and was not weakened.

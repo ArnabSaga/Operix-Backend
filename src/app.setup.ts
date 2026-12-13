@@ -5,6 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { GlobalExceptionFilter } from './shared/filters/global-exception.filter.js';
 import { PublicIdentifierValidationPipe } from './shared/identity/public-identifier-validation.pipe.js';
+import { ConnectIoAdapter } from './shared/realtime/connect-io.adapter.js';
 
 export function configureApplication(app: NestExpressApplication): void {
   const config = app.get(ConfigService);
@@ -16,6 +17,14 @@ export function configureApplication(app: NestExpressApplication): void {
     origin: frontendOrigins,
     credentials: true,
   });
+  app.useWebSocketAdapter(
+    new ConnectIoAdapter(app, {
+      frontendOrigins,
+      maxHttpBufferSizeBytes: config.getOrThrow<number>(
+        'connect.maxHttpBufferSizeBytes',
+      ),
+    }),
+  );
   app.useGlobalPipes(
     new PublicIdentifierValidationPipe(),
     new ValidationPipe({

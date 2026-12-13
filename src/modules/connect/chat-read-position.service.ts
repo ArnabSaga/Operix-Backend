@@ -11,6 +11,7 @@ import {
   parseSequenceCursor,
 } from './chat-unread.helper.js';
 import type { MarkReadDto } from './dto/mark-read.dto.js';
+import { ConnectEventPublisher } from './realtime/connect-event.publisher.js';
 
 /**
  * Read receipts.
@@ -26,6 +27,7 @@ export class ChatReadPositionService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: ChatAccessService,
+    private readonly publisher: ConnectEventPublisher,
   ) {}
 
   async markRead(
@@ -88,7 +90,7 @@ export class ChatReadPositionService {
       throw new Error('Read position upsert returned no row.');
     }
 
-    return {
+    const response = {
       lastReadSequence: position.lastReadSequence.toString(),
       lastReadAt: position.lastReadAt.toISOString(),
       unreadCount: await countUnreadForConversation(
@@ -97,6 +99,19 @@ export class ChatReadPositionService {
         conversation.id,
       ),
     };
+
+    // The position is committed at this point; the event carries the stored
+    // monotonic value, never the requested one.
+    await this.publisher.publishReadUpdated(
+      conversationPublicId,
+      viewer.userId,
+      {
+        lastReadSequence: response.lastReadSequence,
+        lastReadAt: response.lastReadAt,
+      },
+    );
+
+    return response;
   }
 
   private invalidSequence(): AppException {

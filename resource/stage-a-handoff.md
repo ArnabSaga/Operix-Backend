@@ -302,3 +302,39 @@ no existing module behaviour was altered. The full record is
 - No WebSocket gateway, live presence, search, AI summary, file upload or
   notification delivery exists in this stage. `resolvePublicReference` now
   resolves `CHAT_CONVERSATION` so CONNECT-B3 can notify without exposing a cuid.
+
+## 16. CONNECT-B3 real-time transport contract (2026-12-14)
+
+- The Socket.IO namespace is `/connect`. The handshake reuses the Better Auth
+  session cookie, requires an `ACTIVE` account, and the HTTP adapter rejects any
+  Origin outside `FRONTEND_URL` before the upgrade. No payload may assert an
+  identity.
+- A client subscribes with a public conversation UUID; the server runs the same
+  `ChatAccessService.loadReadableConversation` gate as REST and joins
+  `conversation:<publicUuid>` only on success. Clients never name rooms, and all
+  denials keep the `404 CONNECT_CONVERSATION_NOT_FOUND` contract.
+- Socket sends call `ChatMessageService`; reads call
+  `ChatReadPositionService`; reactions remain REST-only. Every server event is
+  published strictly after the database commit, so a rollback cannot emit and a
+  broadcast failure cannot invalidate the stored row.
+- Public event names are fixed: client `connect:subscribe`,
+  `connect:unsubscribe`, `message:send`, `message:read`, `typing:start`,
+  `typing:stop`, `presence:heartbeat`, `presence:activity`; server
+  `connect:ready`, `message:created`, `read:updated`, `reaction:changed`,
+  `typing:changed`, `presence:changed`, `conversation:updated`.
+- Presence is ephemeral (ONLINE/AWAY/OFFLINE) and independent of account
+  status. One active connection keeps the user ONLINE; all idle connections mean
+  AWAY; OFFLINE follows a grace period after the last disconnect. `lastSeenAt` is
+  written only on the OFFLINE transition and `ChatPresenceVisibility.NOBODY`
+  suppresses broadcasts.
+- Typing is ephemeral, per conversation and per tab, with automatic expiry;
+  nothing is persisted.
+- Account status changes, Team transfers and Admin reassignment evict live
+  subscriptions promptly, and a periodic sweep revalidates every session. This is
+  in-process only: multi-instance fan-out and cross-instance eviction require a
+  shared adapter/bus that is not approved or implemented.
+- Missed messages are recovered over REST with the `after` sequence cursor;
+  Socket.IO connection-state recovery is intentionally not used.
+
+See `resource/connect-b3-handoff.md` for the full design, event payloads,
+verification results and deployment prerequisites.

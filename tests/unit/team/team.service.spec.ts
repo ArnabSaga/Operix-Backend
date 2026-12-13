@@ -12,6 +12,7 @@ import {
   TEAM_NOTIFICATION,
 } from '../../../src/modules/team/team.constant';
 import { TeamService } from '../../../src/modules/team/team.service';
+import { createSubscriptionStub } from '../../support/connect/subscription.stub';
 import { buildTeamScopeWhere } from '../../../src/modules/team/team-scope.policy';
 import type { OperixViewer } from '../../../src/shared/auth/viewer.interface';
 
@@ -100,7 +101,10 @@ describe('TeamService', () => {
           callback(tx),
       ),
     };
-    const service = new TeamService(prisma as unknown as PrismaService);
+    const service = new TeamService(
+      prisma as unknown as PrismaService,
+      createSubscriptionStub(),
+    );
 
     try {
       await service.assignMember(viewer, 'team-a', {
@@ -159,7 +163,10 @@ describe('TeamService', () => {
           callback(tx),
       ),
     };
-    const service = new TeamService(prisma as unknown as PrismaService);
+    const service = new TeamService(
+      prisma as unknown as PrismaService,
+      createSubscriptionStub(),
+    );
 
     await service.assignMember(viewer, 'team-a', {
       memberId: 'member-a',
@@ -247,7 +254,10 @@ describe('TeamService', () => {
           callback(tx),
       ),
     };
-    const service = new TeamService(prisma as unknown as PrismaService);
+    const service = new TeamService(
+      prisma as unknown as PrismaService,
+      createSubscriptionStub(),
+    );
 
     await service.transferMember(viewer, 'member-a', 'team-b');
 
@@ -297,7 +307,10 @@ describe('TeamService', () => {
           callback(tx),
       ),
     };
-    const service = new TeamService(prisma as unknown as PrismaService);
+    const service = new TeamService(
+      prisma as unknown as PrismaService,
+      createSubscriptionStub(),
+    );
 
     try {
       await service.assignMember(viewer, 'team-a', {
@@ -348,7 +361,10 @@ describe('TeamService', () => {
           callback(tx),
       ),
     };
-    const service = new TeamService(prisma as unknown as PrismaService);
+    const service = new TeamService(
+      prisma as unknown as PrismaService,
+      createSubscriptionStub(),
+    );
 
     try {
       await service.transferMember(viewer, 'member-a', 'team-b');
@@ -430,7 +446,10 @@ describe('TeamService', () => {
       };
       return {
         prisma,
-        service: new TeamService(prisma as unknown as PrismaService),
+        service: new TeamService(
+          prisma as unknown as PrismaService,
+          createSubscriptionStub(),
+        ),
       };
     };
 
@@ -512,7 +531,10 @@ describe('TeamService', () => {
       const prisma = {
         team: { findMany: jestApi.fn().mockResolvedValue([]) },
       };
-      const service = new TeamService(prisma as unknown as PrismaService);
+      const service = new TeamService(
+        prisma as unknown as PrismaService,
+        createSubscriptionStub(),
+      );
 
       const result = await service.getTeamDirectory(
         {

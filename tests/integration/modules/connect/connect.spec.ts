@@ -20,6 +20,8 @@ import { ChatReactionService } from '../../../../src/modules/connect/chat-reacti
 import { ChatReadPositionService } from '../../../../src/modules/connect/chat-read-position.service';
 import { CONNECT_ERROR_CODE } from '../../../../src/modules/connect/connect.constant';
 import { PrismaService } from '../../../../src/database/prisma.service';
+import { createEventPublisherStub } from '../../../support/connect/event-publisher.stub';
+import { createSubscriptionStub } from '../../../support/connect/subscription.stub';
 
 /**
  * CONNECT-B2 integration coverage.
@@ -49,11 +51,14 @@ describe('CONNECT-B2 connect foundation', () => {
       new ConfigService({ database: { url: databaseUrl } }),
     );
     access = new ChatAccessService();
-    conversations = new ChatConversationService(prisma, access);
-    messages = new ChatMessageService(prisma, access);
-    channels = new ChatChannelService(prisma, access);
-    reactions = new ChatReactionService(prisma, access);
-    readPositions = new ChatReadPositionService(prisma, access);
+    const publisher = createEventPublisherStub();
+    const subscriptions = createSubscriptionStub();
+
+    conversations = new ChatConversationService(prisma, access, publisher);
+    messages = new ChatMessageService(prisma, access, publisher);
+    channels = new ChatChannelService(prisma, access, publisher, subscriptions);
+    reactions = new ChatReactionService(prisma, access, publisher);
+    readPositions = new ChatReadPositionService(prisma, access, publisher);
   });
 
   afterEach(async () => {

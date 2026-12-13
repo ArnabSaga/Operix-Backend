@@ -20,6 +20,7 @@ import { chatMessageSelect } from './connect.select.js';
 import { parseSequenceCursor } from './chat-unread.helper.js';
 import type { ListMessagesQueryDto } from './dto/list-messages-query.dto.js';
 import type { SendMessageDto } from './dto/send-message.dto.js';
+import { ConnectEventPublisher } from './realtime/connect-event.publisher.js';
 
 const messageWithConversationSelect = {
   conversationId: true,
@@ -45,6 +46,7 @@ export class ChatMessageService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: ChatAccessService,
+    private readonly publisher: ConnectEventPublisher,
   ) {}
 
   async sendMessage(
@@ -106,6 +108,16 @@ export class ChatMessageService {
           created: true,
         };
       });
+
+      // Emitted only after the transaction that allocated the sequence and
+      // inserted the row has committed. A rollback therefore cannot leak an
+      // event, and a broadcast failure cannot invalidate the stored message.
+      if (result.created) {
+        await this.publisher.publishMessageCreated(
+          conversationPublicId,
+          result.message,
+        );
+      }
 
       return result;
     } catch (error) {

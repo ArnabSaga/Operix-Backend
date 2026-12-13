@@ -7,6 +7,7 @@ import { Pool } from 'pg';
 import { PrismaClient } from '../../../../generated/prisma/client';
 import { UserRole, UserStatus } from '../../../../generated/prisma/enums';
 import { MemberService } from '../../../../src/modules/user-management/member/member.service';
+import { createSubscriptionStub } from '../../../support/connect/subscription.stub';
 import { USER_MANAGEMENT_ERROR_CODE } from '../../../../src/modules/user-management/user-management.constant';
 import { APP_ERROR_CODE } from '../../../../src/shared/errors/app-error-code.constant';
 import type { OperixViewer } from '../../../../src/shared/auth/viewer.interface';
@@ -409,6 +410,7 @@ describe('Member update authorization', () => {
       {} as never,
       {} as never,
       {} as never,
+      createSubscriptionStub(),
     );
   }
 });

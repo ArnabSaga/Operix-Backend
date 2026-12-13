@@ -5,6 +5,7 @@ import {
   UserStatus,
 } from '../../../generated/prisma/enums';
 import { ChatAccessService } from '../../../src/modules/connect/chat-access.service';
+import { createEventPublisherStub } from '../../support/connect/event-publisher.stub';
 import { ChatMessageService } from '../../../src/modules/connect/chat-message.service';
 import { CONNECT_ERROR_CODE } from '../../../src/modules/connect/connect.constant';
 import type { OperixViewer } from '../../../src/shared/auth/viewer.interface';
@@ -91,6 +92,7 @@ function createService(tx: Record<string, unknown>) {
   const service = new ChatMessageService(
     prisma as never,
     new ChatAccessService(),
+    createEventPublisherStub(),
   );
 
   return { service, prisma };
@@ -233,6 +235,7 @@ describe('ChatMessageService.listMessages', () => {
     const service = new ChatMessageService(
       prisma as never,
       new ChatAccessService(),
+      createEventPublisherStub(),
     );
 
     await expectAppRejection(
@@ -269,6 +272,7 @@ describe('ChatMessageService.listMessages', () => {
     const service = new ChatMessageService(
       prisma as never,
       new ChatAccessService(),
+      createEventPublisherStub(),
     );
 
     const result = await service.listMessages(

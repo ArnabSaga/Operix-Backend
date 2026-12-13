@@ -684,7 +684,8 @@ Secrets (at least 32 characters each): `REGISTRATION_RATE_LIMIT_SECRET`,
 
 Optional features: `SWAGGER_ENABLED`, `THROTTLE_TTL_MS`, `THROTTLE_LIMIT`,
 `SMTP_*`, `FILE_STORAGE_ENABLED`, `CLOUDINARY_*`, `AI_ENABLED`, `AI_PROVIDER`,
-`GEMINI_API_KEY`, `GEMINI_MODEL`, `AI_TIMEOUT_MS`.
+`GEMINI_API_KEY`, `GEMINI_MODEL`, `AI_TIMEOUT_MS`, and the `CONNECT_*` real-time
+tunables listed in `.env.example`.
 
 `.env.example` lists every key with an empty value; it never contains real
 credentials. Never commit a filled `.env`.
@@ -751,10 +752,11 @@ so an empty environment fails before any test runs.
 - Dynamic XLSX exports
 - Inventory V1
 - Standardized local and selected distributed rate limiting
+- Authenticated real-time Connect transport on a single Node instance
 
 ### Deferred
 
-- Realtime transport
+- Distributed real-time fan-out (multi-instance/Redis adapter, serverless hosting)
 - CSV and PDF exports
 - Stored or scheduled exports
 - Management Report attachments
@@ -763,6 +765,36 @@ so an empty environment fails before any test runs.
 - Warehouse, procurement, valuation, batch, expiry, serial number, barcode
 - Automatic task assignment
 - Production deployment hardening
+
+---
+
+## Connect Real-Time Transport
+
+CONNECT-B3 adds a Socket.IO namespace at `/connect` on the same HTTP server. It
+authenticates the existing Better Auth session cookie during the handshake,
+requires an `ACTIVE` account, and enforces the exact `FRONTEND_URL` Origin
+allowlist before the upgrade. A socket names a public conversation UUID to
+subscribe; the server runs the same access gate as REST and never accepts a
+Socket.IO room name from a client.
+
+Client events: `connect:subscribe`, `connect:unsubscribe`, `message:send`,
+`message:read`, `typing:start`, `typing:stop`, `presence:heartbeat`,
+`presence:activity`. Server events: `connect:ready`, `message:created`,
+`read:updated`, `reaction:changed`, `typing:changed`, `presence:changed`,
+`conversation:updated`. Message acknowledgements return the persisted row, and
+every payload uses public UUIDs plus decimal-string sequences.
+
+Publishing happens only after the database transaction commits, so a rollback
+never emits an event. Socket delivery is best effort: PostgreSQL remains the
+source of truth, and a reconnect recovers missed messages through the REST
+`afterSequence` cursor. Presence, typing and socket rate limits are in-memory
+and per process.
+
+**Deployment limitation:** this transport is single-instance only. It requires a
+long-lived Node process, and two instances would not share rooms, presence or
+rate-limit buckets. Distributed readiness is blocked until a hosting target and
+a shared adapter/bus are approved; no Redis or serverless deployment change is
+included. See `resource/connect-b3-handoff.md`.
 
 ---
 
