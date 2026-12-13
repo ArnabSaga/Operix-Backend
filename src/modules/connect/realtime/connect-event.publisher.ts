@@ -3,6 +3,7 @@ import type {
   ChatMessageResponse,
   ChatReactionSummary,
 } from '../connect.interface.js';
+import type { SafeNotificationResponse } from '../../notification/notification.interface.js';
 import { CONNECT_SERVER_EVENT } from './connect-realtime.constant.js';
 import type {
   ConversationUpdatedEvent,
@@ -118,6 +119,35 @@ export class ConnectEventPublisher {
       CONNECT_SERVER_EVENT.REACTION_CHANGED,
       payload,
     );
+  }
+
+  /**
+   * CONNECT-N1 — delivers a committed notification to its intended receiver
+   * only, over the receiver's private user room.
+   *
+   * It is never sent to a conversation room: a notification payload must not be
+   * observable by other participants, let alone by an unrelated Super Admin.
+   * The payload is exactly the authenticated REST notification shape.
+   */
+  publishNotificationCreated(
+    userId: string,
+    notification: SafeNotificationResponse,
+  ): Promise<void> {
+    if (!this.registry.isAttached()) {
+      return Promise.resolve();
+    }
+
+    try {
+      this.registry.emitToUser(
+        userId,
+        CONNECT_SERVER_EVENT.NOTIFICATION_CREATED,
+        notification,
+      );
+    } catch (error) {
+      this.logFailure(CONNECT_SERVER_EVENT.NOTIFICATION_CREATED, error);
+    }
+
+    return Promise.resolve();
   }
 
   /** Tells one user whether a conversation became available or was revoked. */

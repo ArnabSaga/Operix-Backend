@@ -372,3 +372,35 @@ verification results and deployment prerequisites.
 
 See `resource/connect-b4-handoff.md` for the full design, contract, `EXPLAIN`
 evidence, verification results and limitations.
+
+## 18. CONNECT-N1 Direct Message notification contract (2026-12-14)
+
+- A newly persisted one-to-one Direct Message creates exactly one notification
+  for the receiving participant, inside the same database transaction as the
+  message. A rollback leaves neither; a committed send cannot be missing its
+  notification. Channel messages create no notification.
+- The recipient is derived from the stored DIRECT conversation endpoints, never
+  from request input. The sender is excluded by construction, an inactive
+  counterpart keeps the conversation read-only (`409 CONNECT_CONVERSATION_READ_ONLY`),
+  and a sender who is not an endpoint is refused with the privacy-safe
+  `404 CONNECT_CONVERSATION_NOT_FOUND`.
+- The notification uses the existing Notification model and response contract:
+  `type = DIRECT_MESSAGE_RECEIVED`, `targetType = CHAT_CONVERSATION` and the
+  conversation's **public UUID** as `targetId`. The stored internal `targetId`
+  is never exposed. The message body is not copied into the notification; only
+  the sender display name appears.
+- `clientMessageId` idempotency protects the notification too: a same-content
+  retry returns the stored message (`created: false`) without a second
+  notification, and the losing side of a concurrent duplicate race rolls back
+  its message and notification together.
+- After commit, `notification:created` is emitted with the exact REST
+  notification payload to the receiver's private user room on the existing
+  `/connect` namespace. It is never broadcast to a conversation room. Delivery
+  is best effort; reconciliation is `GET /api/v1/notifications`.
+- Connect unread messages (`chat_read_position`) and global unread
+  notifications (`notification.readAt`) remain separate counters. Reading one
+  never marks the other read, and no conversation-targeted bulk read sync exists.
+- No schema, migration, gateway, preference table or frontend change was added.
+
+See `resource/connect-n1-handoff.md` for the full design, contract,
+verification results and limitations.

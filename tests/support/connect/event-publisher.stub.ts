@@ -15,6 +15,7 @@ export function createEventPublisherStub(): ConnectEventPublisher & {
   publishReactionChanged: jest.Mock;
   publishConversationAccess: jest.Mock;
   publishConversationDescriptor: jest.Mock;
+  publishNotificationCreated: jest.Mock;
 } {
   return {
     publishMessageCreated: jestApi.fn(() => Promise.resolve()),
@@ -22,11 +23,13 @@ export function createEventPublisherStub(): ConnectEventPublisher & {
     publishReactionChanged: jestApi.fn(() => Promise.resolve()),
     publishConversationAccess: jestApi.fn(() => Promise.resolve()),
     publishConversationDescriptor: jestApi.fn(() => undefined),
+    publishNotificationCreated: jestApi.fn(() => Promise.resolve()),
   } as unknown as ConnectEventPublisher & {
     publishMessageCreated: jest.Mock;
     publishReadUpdated: jest.Mock;
     publishReactionChanged: jest.Mock;
     publishConversationAccess: jest.Mock;
     publishConversationDescriptor: jest.Mock;
+    publishNotificationCreated: jest.Mock;
   };
 }

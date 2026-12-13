@@ -1554,6 +1554,21 @@ mechanism instead of inventing their own.
 
 Resolution never deletes notification history.
 
+## 39.2 Connect Direct Message Notifications (CONNECT-N1)
+
+A successfully persisted one-to-one Direct Message creates one in-app
+notification for the receiving participant only, in the same database
+transaction as the message. The notification references the conversation by its
+public UUID, names the sender through their authorized display identity, and
+does not copy the message body.
+
+Deliberately excluded from V1: channel message notifications, @mentions, email,
+push, digests and notification preferences. These remain separate decisions.
+
+Connect unread messages and global unread notifications are different counters
+and are never summed or synchronized silently. A notification remains unread
+until the receiver marks it read, even if the conversation was read.
+
 ---
 
 # 40. Reporting - Two Separate Concepts

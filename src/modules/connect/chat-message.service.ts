@@ -6,6 +6,10 @@ import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
 import { AppException } from '../../shared/errors/app.exception.js';
 import { ChatAccessService } from './chat-access.service.js';
 import {
+  createDirectMessageNotification,
+  type DirectMessageNotificationResult,
+} from './chat-notification.js';
+import {
   CONNECT_ERROR_CODE,
   CONNECT_MESSAGE_DEFAULT_PAGE_SIZE,
   CONNECT_MESSAGE_MAX_PAGE_SIZE,
@@ -34,6 +38,17 @@ type MessageRow = Prisma.ChatMessageGetPayload<{
 type Direction = 'older' | 'newer';
 
 /**
+ * Internal transaction outcome. `delivery` is the CONNECT-N1 notification that
+ * must be published only after commit; it is deliberately stripped from the
+ * public `SendMessageResponse` returned to the caller.
+ */
+interface SendMessageOutcome {
+  message: SendMessageResponse['message'];
+  created: boolean;
+  delivery: DirectMessageNotificationResult | null;
+}
+
+/**
  * The authoritative message write and history read path.
  *
  * Sending is the only place a sequence is allocated. The allocation is a
@@ -58,68 +73,91 @@ export class ChatMessageService {
     const clientMessageId = dto.clientMessageId.trim();
 
     try {
-      const result = await this.prisma.$transaction(async (tx) => {
-        const conversation = await this.access.loadReadableConversation(
-          tx,
-          viewer,
-          conversationPublicId,
-        );
-
-        this.access.assertConversationAcceptsMessages(
-          conversation,
-          viewer.userId,
-        );
-
-        const existing = await tx.chatMessage.findUnique({
-          where: {
-            authorId_clientMessageId: {
-              authorId: viewer.userId,
-              clientMessageId,
-            },
-          },
-          select: messageWithConversationSelect,
-        });
-
-        if (existing) {
-          return this.resolveIdempotentReplay(
-            existing,
-            conversation.id,
-            body,
+      const result = await this.prisma.$transaction(
+        async (tx): Promise<SendMessageOutcome> => {
+          const conversation = await this.access.loadReadableConversation(
+            tx,
+            viewer,
             conversationPublicId,
+          );
+
+          this.access.assertConversationAcceptsMessages(
+            conversation,
             viewer.userId,
           );
-        }
 
-        const sequence = await allocateSequence(tx, conversation.id);
+          const existing = await tx.chatMessage.findUnique({
+            where: {
+              authorId_clientMessageId: {
+                authorId: viewer.userId,
+                clientMessageId,
+              },
+            },
+            select: messageWithConversationSelect,
+          });
 
-        const created = await tx.chatMessage.create({
-          data: {
-            conversationId: conversation.id,
-            authorId: viewer.userId,
-            body,
-            clientMessageId,
-            sequence,
-          },
-          select: messageWithConversationSelect,
-        });
+          if (existing) {
+            return {
+              ...this.resolveIdempotentReplay(
+                existing,
+                conversation.id,
+                body,
+                conversationPublicId,
+                viewer.userId,
+              ),
+              delivery: null,
+            };
+          }
 
-        return {
-          message: mapMessage(created, viewer.userId, conversationPublicId),
-          created: true,
-        };
-      });
+          const sequence = await allocateSequence(tx, conversation.id);
 
-      // Emitted only after the transaction that allocated the sequence and
-      // inserted the row has committed. A rollback therefore cannot leak an
-      // event, and a broadcast failure cannot invalidate the stored message.
+          const created = await tx.chatMessage.create({
+            data: {
+              conversationId: conversation.id,
+              authorId: viewer.userId,
+              body,
+              clientMessageId,
+              sequence,
+            },
+            select: messageWithConversationSelect,
+          });
+
+          // CONNECT-N1: a DIRECT message and its recipient notification are
+          // written in the same transaction. A rollback leaves neither behind, a
+          // duplicate clientMessageId never reaches this branch, and the recipient
+          // is derived from the stored conversation endpoints, never from input.
+          const delivery = await createDirectMessageNotification(tx, {
+            conversation,
+            actor: { id: viewer.userId, name: created.author.name },
+          });
+
+          return {
+            message: mapMessage(created, viewer.userId, conversationPublicId),
+            created: true,
+            delivery,
+          };
+        },
+      );
+
+      // Emitted only after the transaction that allocated the sequence, inserted
+      // the row and wrote the notification has committed. A rollback therefore
+      // cannot leak an event, and a broadcast failure cannot invalidate the
+      // stored message or notification.
       if (result.created) {
         await this.publisher.publishMessageCreated(
           conversationPublicId,
           result.message,
         );
+
+        if (result.delivery) {
+          await this.publisher.publishNotificationCreated(
+            result.delivery.recipientId,
+            result.delivery.notification,
+          );
+        }
       }
 
-      return result;
+      return { message: result.message, created: result.created };
     } catch (error) {
       if (isUniqueViolation(error)) {
         // Concurrent retry with the same clientMessageId: the losing

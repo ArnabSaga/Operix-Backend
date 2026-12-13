@@ -103,6 +103,48 @@ describe('ConnectEventPublisher', () => {
     );
   });
 
+  it('delivers a notification only to the intended receiver', async () => {
+    const { publisher, registry } = createHarness();
+    const notification = {
+      id: 'notif-public',
+      type: 'DIRECT_MESSAGE_RECEIVED',
+      title: 'New direct message',
+      body: 'Member A sent you a direct message.',
+      targetType: 'CHAT_CONVERSATION',
+      targetId: '11111111-1111-4111-8111-111111111111',
+      readAt: null,
+      resolvedAt: null,
+      resolution: null,
+      actionState: 'ACTIONABLE' as const,
+      createdAt: new Date('2026-12-14T00:00:00.000Z'),
+      isRead: false as const,
+      actor: { id: 'public-actor', name: 'Member A' },
+    };
+
+    await publisher.publishNotificationCreated(
+      'internal-receiver',
+      notification,
+    );
+
+    expect(registry.emitToUser).toHaveBeenCalledTimes(1);
+    expect(registry.emitToUser).toHaveBeenCalledWith(
+      'internal-receiver',
+      'notification:created',
+      notification,
+    );
+    expect(registry.emitToConversation).not.toHaveBeenCalled();
+  });
+
+  it('does not emit a notification when the transport is detached', async () => {
+    const { publisher, registry } = createHarness(false);
+
+    await publisher.publishNotificationCreated('internal-receiver', {
+      id: 'notif-public',
+    } as never);
+
+    expect(registry.emitToUser).not.toHaveBeenCalled();
+  });
+
   it('tells one user when a conversation becomes unavailable', async () => {
     const { publisher, registry } = createHarness();
 

@@ -374,3 +374,39 @@ Product owner approval: ____________________ Date: ____________
    integration suites, plus the non-task and task groups, ran against throwaway
    PostgreSQL 18.1 clusters; the shared Neon database and `.env.test.local` were
    never contacted or modified.
+
+## CONNECT-N1 residual notes (2026-12-14)
+
+1. **One notification per Direct Message.** A burst of messages produces a
+   burst of bell entries. There is no aggregation, throttling or digest, because
+   that needs a product decision and (for digests) new schema.
+2. **No notification preferences.** Per-user mute/opt-out for DM notifications
+   is not implemented; no preference table is approved.
+3. **Notification read state is not synchronized with conversation reads.** The
+   bell count can remain above zero after the conversation is read. This is
+   deliberate: silently marking notifications read would violate the separate
+   read/resolved contract, and no target-scoped bulk read API exists.
+4. **Real-time delivery is at-most-once and best effort.** Persistence is
+   transactional and durable with the message; the socket packet is not.
+   Recovery is the receiver-scoped notification API.
+5. **Single-instance fan-out.** `notification:created` uses the CONNECT-B3
+   in-process user-room registry; a second Node instance needs a shared
+   adapter/bus that is still unapproved.
+6. **The notification target is a creation-time snapshot.** The conversation
+   public UUID is stored, not re-resolved. If a conversation were deleted, the
+   notification would survive with a dangling public target; no conversation
+   deletion flow exists today.
+7. **No membership-based notification cleanup.** The receiver is fixed at
+   creation and the User cascade removes their rows; no cleanup policy for
+   former participants is approved.
+8. **A Super Admin can still create a TEAM channel they cannot read**
+   (carried from CONNECT-B3/B4) and the pre-existing KPI/dashboard cross-suite
+   isolation defect remains. Neither was touched by N1.
+9. **The pre-existing task integration failure is unchanged.**
+   `tests/integration/modules/tasks/team-responsibility.spec.ts:498` still
+   expects 2 and receives 3 on the current date; the task module was verified on
+   its own freshly migrated database (168/169).
+10. **Verification used disposable local clusters.** CONNECT-N1 unit and
+    integration suites, the non-task group and the task module ran against
+    throwaway PostgreSQL 18.1 databases; the shared Neon database and
+    `.env.test.local` were never contacted or modified.

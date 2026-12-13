@@ -32,6 +32,22 @@ export const CONNECT_ERROR_CODE = {
   REALTIME_CONNECTION_LIMIT: 'CONNECT_REALTIME_CONNECTION_LIMIT',
 } as const;
 
+/**
+ * CONNECT-N1 — Direct Message notification policy.
+ *
+ * Only one-to-one Direct Messages notify, and only the receiving participant.
+ * Channel messages, mentions, email, push and digests are deliberately absent.
+ * The target discriminator is the one `resolvePublicReference` already supports
+ * for `CHAT_CONVERSATION`, so a notification never exposes the internal cuid.
+ */
+export const CONNECT_NOTIFICATION = {
+  DIRECT_MESSAGE_RECEIVED: 'DIRECT_MESSAGE_RECEIVED',
+} as const;
+
+export const CONNECT_NOTIFICATION_TARGET = {
+  CHAT_CONVERSATION: 'CHAT_CONVERSATION',
+} as const;
+
 export const CONNECT_MESSAGE_MAX_LENGTH = 4000;
 export const CONNECT_CLIENT_MESSAGE_ID_MAX_LENGTH = 100;
 export const CONNECT_REACTION_MAX_LENGTH = 64;

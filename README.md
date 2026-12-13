@@ -754,12 +754,14 @@ so an empty environment fails before any test runs.
 - Standardized local and selected distributed rate limiting
 - Authenticated real-time Connect transport on a single Node instance
 - Authorized Connect message search over PostgreSQL full-text
+- Durable Direct Message notifications through the existing Notification system
 
 ### Deferred
 
 - Distributed real-time fan-out (multi-instance/Redis adapter, serverless hosting)
 - Connect search stemming, prefix/substring and fuzzy matching (`pg_trgm`)
 - Connect saved searches and search analytics
+- Channel, mention, email, push and digest notifications
 - CSV and PDF exports
 - Stored or scheduled exports
 - Management Report attachments
@@ -768,6 +770,32 @@ so an empty environment fails before any test runs.
 - Warehouse, procurement, valuation, batch, expiry, serial number, barcode
 - Automatic task assignment
 - Production deployment hardening
+
+---
+
+## Connect Direct Message Notifications
+
+CONNECT-N1 makes a successfully persisted one-to-one Direct Message create one
+in-app notification for the receiving participant. It reuses the existing
+Notification model, list, unread-count, type filter and mark-read endpoints, and
+adds no table, migration or gateway.
+
+- The recipient is derived from the stored DIRECT conversation endpoints; the
+  request cannot supply one, and the sender is never notified.
+- The notification and the message are written in the same transaction, so a
+  rollback leaves neither and a retry with the same `clientMessageId` cannot
+  duplicate the notification.
+- `type` is `DIRECT_MESSAGE_RECEIVED` and the public target is the conversation
+  UUID (`targetType: CHAT_CONVERSATION`). The message body is never copied into
+  the notification.
+- After commit, `notification:created` delivers the exact REST notification
+  payload to the receiver's private user room on `/connect`. It is never sent to
+  a conversation room. Delivery is best effort; `GET /notifications` reconciles.
+- Connect unread messages and global unread notifications stay separate
+  counters and are never summed or synchronized silently.
+
+Channel and mention notifications, email, push, digests and notification
+preferences remain deferred. See `resource/connect-n1-handoff.md`.
 
 ---
 
@@ -807,8 +835,9 @@ Client events: `connect:subscribe`, `connect:unsubscribe`, `message:send`,
 `message:read`, `typing:start`, `typing:stop`, `presence:heartbeat`,
 `presence:activity`. Server events: `connect:ready`, `message:created`,
 `read:updated`, `reaction:changed`, `typing:changed`, `presence:changed`,
-`conversation:updated`. Message acknowledgements return the persisted row, and
-every payload uses public UUIDs plus decimal-string sequences.
+`conversation:updated`, `notification:created`. Message acknowledgements return
+the persisted row, and every payload uses public UUIDs plus decimal-string
+sequences.
 
 Publishing happens only after the database transaction commits, so a rollback
 never emits an event. Socket delivery is best effort: PostgreSQL remains the

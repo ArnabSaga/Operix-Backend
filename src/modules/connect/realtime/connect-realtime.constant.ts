@@ -26,6 +26,7 @@ export const CONNECT_SERVER_EVENT = {
   TYPING_CHANGED: 'typing:changed',
   PRESENCE_CHANGED: 'presence:changed',
   CONVERSATION_UPDATED: 'conversation:updated',
+  NOTIFICATION_CREATED: 'notification:created',
 } as const;
 
 /** Socket.IO room names. Clients can never submit a room name directly. */
