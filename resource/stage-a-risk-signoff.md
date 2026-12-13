@@ -251,3 +251,44 @@ Product owner approval: ____________________ Date: ____________
    Node versus Vercel Functions), final DM eligibility, channel creation
    authority, notification scope, retention, AI-summary quota and presence
    visibility options. None blocks the B1 schema.
+
+## CONNECT-B2 residual notes (2026-12-13)
+
+1. **Verification used a disposable local cluster again.** The Connect REST
+   suite and the full integration suite ran against a throwaway PostgreSQL 18
+   cluster; the shared Neon database and `.env.test.local` were never contacted
+   or modified. A reused database produced unrelated count-based failures from
+   leftover rows, so the recorded full-suite result is from a freshly recreated
+   disposable database. The workspace still has no persistent
+   `TEST_DATABASE_URL` for CI.
+2. **Participant and channel exactness remain transaction invariants.** The
+   creation services always write two DM participants and one channel row, but
+   the database cannot prove "parent has a required child". Future writers must
+   reuse these services.
+3. **Team revocation is read-time, not row-time.** Losing Team membership
+   revokes access immediately because every read and write re-checks live
+   membership, but stale `chat_participant` and `chat_read_position` rows remain
+   until CONNECT-B3 synchronizes them.
+4. **A Team channel owner who loses Team membership is locked out.** They cannot
+   read the channel and therefore cannot transfer ownership. Recovery needs a
+   Team-admin action that V1 does not provide.
+5. **No retention or deletion exists.** Messages, reactions and read positions
+   are immutable; there is no delete endpoint and no retention job.
+6. **No notification delivery.** Only `CHAT_CONVERSATION` public-reference
+   resolution is prepared. Notification policy is a mandatory CONNECT-B3/B4
+   follow-up.
+7. **Rate limiting relies on the global throttler.** A per-Connect distributed
+   scope needs a new `ApiRateLimitScope` value and a migration, which is outside
+   the approved B2 scope.
+8. **Unread excludes only the viewer's own messages.** If soft deletion is
+   introduced, `chat-unread.helper.ts` must also exclude deleted rows.
+9. **The pre-existing task integration failure is unchanged.**
+   `tests/integration/modules/tasks/team-responsibility.spec.ts:498` still
+   expects 2 and receives 3 on the current date; it is unrelated to Connect and
+   was not weakened. Several pre-existing bulk-task tests count global users and
+   become order-dependent when every suite shares one database; the task module
+   passes except for that single date-sensitive test when run on its own freshly
+   migrated database. This isolation defect is unrelated to Connect.
+10. **Open product decisions:** notification scope, retention, AI-summary quota,
+    presence visibility beyond `EVERYONE`/`NOBODY`, and a persistent CI test
+    database.

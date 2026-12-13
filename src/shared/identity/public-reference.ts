@@ -118,6 +118,18 @@ export async function resolvePublicReference(
           })
         )?.publicId ?? null
       );
+    case 'CHAT_CONVERSATION':
+      // Prepared for CONNECT-B3 notifications. A Connect notification must
+      // reference the conversation's public UUID, never its internal cuid.
+      if (!canResolve('chatConversation')) return null;
+      return (
+        (
+          await tx.chatConversation.findUnique({
+            where: { id: databaseId },
+            select: { publicId: true },
+          })
+        )?.publicId ?? null
+      );
     default:
       return null;
   }

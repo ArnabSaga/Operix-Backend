@@ -1,0 +1,196 @@
+import type {
+  ChatChannelVisibility,
+  ChatConversationType,
+  ChatParticipantRole,
+  UserRole,
+  UserStatus,
+} from '../../../generated/prisma/enums.js';
+
+/**
+ * Public Connect contracts.
+ *
+ * Every identifier in a response is a public UUID. Internal cuids never leave
+ * the service layer. Every 64-bit sequence is serialized as a decimal string
+ * because `JSON.stringify` throws on `BigInt`.
+ */
+
+export interface ChatUserSummary {
+  id: string;
+  name: string;
+  role: UserRole;
+  status: UserStatus;
+}
+
+export interface ChatUserRow {
+  publicId: string;
+  name: string;
+  role: UserRole;
+  status: UserStatus;
+}
+
+export interface ChatReactionRow {
+  emoji: string;
+  userId: string;
+}
+
+export interface ChatReactionSummary {
+  emoji: string;
+  count: number;
+  reactedByViewer: boolean;
+}
+
+export interface ChatParticipantResponse {
+  user: ChatUserSummary;
+  role: ChatParticipantRole;
+  joinedAt: string;
+}
+
+export interface ChatTeamSummary {
+  id: string;
+  name: string;
+}
+
+export interface ChatChannelResponse {
+  name: string;
+  description: string | null;
+  visibility: ChatChannelVisibility;
+  team: ChatTeamSummary | null;
+  owner: ChatUserSummary;
+  viewerRole: ChatParticipantRole | null;
+}
+
+export interface ChatMessageResponse {
+  id: string;
+  conversationId: string;
+  sequence: string;
+  body: string;
+  author: ChatUserSummary;
+  clientMessageId: string | null;
+  createdAt: string;
+  reactions: ChatReactionSummary[];
+}
+
+export interface ChatMessagePreviewResponse {
+  id: string;
+  sequence: string;
+  preview: string;
+  author: ChatUserSummary;
+  createdAt: string;
+}
+
+export interface ChatConversationResponse {
+  id: string;
+  type: ChatConversationType;
+  title: string;
+  participants: ChatParticipantResponse[];
+  channel: ChatChannelResponse | null;
+  lastMessage: ChatMessagePreviewResponse | null;
+  lastMessageAt: string | null;
+  sequenceCounter: string;
+  lastReadSequence: string;
+  unreadCount: number;
+  createdAt: string;
+}
+
+export interface PaginatedChatConversationResponse {
+  data: ChatConversationResponse[];
+  meta: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface ChatMessagePageResponse {
+  data: ChatMessageResponse[];
+  meta: {
+    limit: number;
+    hasMore: boolean;
+    nextOlderCursor: string | null;
+    nextNewerCursor: string | null;
+  };
+}
+
+export interface CreateDirectConversationResponse {
+  conversation: ChatConversationResponse;
+  created: boolean;
+}
+
+export interface SendMessageResponse {
+  message: ChatMessageResponse;
+  created: boolean;
+}
+
+export interface MarkReadResponse {
+  lastReadSequence: string;
+  lastReadAt: string;
+  unreadCount: number;
+}
+
+export interface ReactionMutationResponse {
+  messageId: string;
+  reactions: ChatReactionSummary[];
+}
+
+export interface ChatRecipientResponse {
+  id: string;
+  name: string;
+  role: UserRole;
+  team: ChatTeamSummary | null;
+  dmEligible: boolean;
+}
+
+export interface ChatRecipientListResponse {
+  data: ChatRecipientResponse[];
+  meta: {
+    limit: number;
+    hasMore: boolean;
+  };
+}
+
+export interface ChatChannelListItemResponse {
+  id: string;
+  name: string;
+  description: string | null;
+  visibility: ChatChannelVisibility;
+  team: ChatTeamSummary | null;
+  owner: ChatUserSummary;
+  joined: boolean;
+  canJoin: boolean;
+  participantCount: number;
+  viewerRole: ChatParticipantRole | null;
+  lastMessageAt: string | null;
+  createdAt: string;
+}
+
+export interface PaginatedChatChannelResponse {
+  data: ChatChannelListItemResponse[];
+  meta: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface ChatChannelDetailResponse {
+  id: string;
+  name: string;
+  description: string | null;
+  visibility: ChatChannelVisibility;
+  team: ChatTeamSummary | null;
+  owner: ChatUserSummary;
+  viewerRole: ChatParticipantRole;
+  participants: ChatParticipantResponse[];
+  lastMessageAt: string | null;
+  sequenceCounter: string;
+  lastReadSequence: string;
+  unreadCount: number;
+  createdAt: string;
+}
+
+export interface ChatPresenceResponse {
+  visibility: 'EVERYONE' | 'NOBODY';
+  lastSeenAt: string | null;
+}

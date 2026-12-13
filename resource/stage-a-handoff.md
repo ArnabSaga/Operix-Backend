@@ -262,3 +262,43 @@ or endpoint changed, and no Connect runtime code exists yet. The full record is
 - Presence is separate from `User.status`. `chat_presence` stores only
   `lastSeenAt` and a visibility preference; live presence and heartbeats belong
   to CONNECT-B3 and must not write to PostgreSQL per heartbeat.
+
+## 15. CONNECT-B2 REST foundation contract (2026-12-13)
+
+The Connect REST backend is additive. No Prisma schema or migration changed and
+no existing module behaviour was altered. The full record is
+`resource/connect-b2-handoff.md`.
+
+- Routes live under `/api/v1/connect` and are available to SUPER_ADMIN, ADMIN
+  and MEMBER only as the owner-approved policy allows. The caller is always the
+  authenticated session; no route accepts an actor or sender id.
+- `ChatAccessService.loadReadableConversation` is the single authorization gate:
+  a participant row is always required, and a TEAM channel additionally requires
+  live `Team.adminId`/`TeamMember` eligibility. Missing, unauthorized and
+  revoked access all return `404 CONNECT_CONVERSATION_NOT_FOUND`.
+- Direct conversations are create-or-find. The canonical `(LEAST, GREATEST)`
+  database index decides the winner; a concurrent loser returns the committed
+  conversation. The conversation, both participants and both read positions are
+  written in one transaction.
+- Sending requires a `clientMessageId` and allocates the sequence with the
+  transactional conversation-row `UPDATE ... RETURNING`, exactly as CONNECT-B1
+  specified. A retry with the same content returns the original message; the
+  same key with different content is `409 CONNECT_MESSAGE_ID_REUSED`.
+- Message history is cursor-based on conversation-local `sequence` strings
+  (default 50, maximum 100), not timestamps or offsets. BigInt values are always
+  JSON strings.
+- Unread is **not** `sequenceCounter - lastReadSequence`. It counts messages
+  beyond the viewer's read position whose author is someone else, in one grouped
+  query per page. Read positions advance with
+  `GREATEST(lastReadSequence, $3)` and never move backwards. A future or
+  non-existent cursor is rejected.
+- Reactions are idempotent by primary key; a repeated add or remove is safe and
+  returns true aggregate counts plus the viewer's state.
+- Channel creation writes the conversation, channel, owner participant and owner
+  read position atomically. Visibility and Team scope are immutable in V1;
+  archiving is not exposed because the schema has no archive column.
+- Super Admin has no implicit access to private channels or unrelated DMs.
+  Losing Team membership revokes Team-channel access immediately.
+- No WebSocket gateway, live presence, search, AI summary, file upload or
+  notification delivery exists in this stage. `resolvePublicReference` now
+  resolves `CHAT_CONVERSATION` so CONNECT-B3 can notify without exposing a cuid.
