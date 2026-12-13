@@ -25,6 +25,7 @@ export const CONNECT_ERROR_CODE = {
   CHANNEL_PARTICIPANT_NOT_FOUND: 'CONNECT_CHANNEL_PARTICIPANT_NOT_FOUND',
   CHANNEL_TARGET_NOT_ELIGIBLE: 'CONNECT_CHANNEL_TARGET_NOT_ELIGIBLE',
   CHANNEL_SELF_ACTION_NOT_ALLOWED: 'CONNECT_CHANNEL_SELF_ACTION_NOT_ALLOWED',
+  SEARCH_RANGE_INVALID: 'CONNECT_SEARCH_RANGE_INVALID',
   REALTIME_NOT_SUBSCRIBED: 'CONNECT_REALTIME_NOT_SUBSCRIBED',
   REALTIME_UNAUTHORIZED: 'CONNECT_REALTIME_UNAUTHORIZED',
   REALTIME_SUBSCRIPTION_LIMIT: 'CONNECT_REALTIME_SUBSCRIPTION_LIMIT',
@@ -43,6 +44,19 @@ export const CONNECT_CONVERSATION_DEFAULT_PAGE_SIZE = 30;
 export const CONNECT_CHANNEL_DEFAULT_PAGE_SIZE = 30;
 export const CONNECT_RECIPIENT_DEFAULT_LIMIT = 20;
 export const CONNECT_RECIPIENT_MAX_LIMIT = 50;
+
+/**
+ * CONNECT-B4 search bounds.
+ *
+ * An unbounded full-text query would let one caller force a large
+ * `websearch_to_tsquery` parse and a wide GIN scan, so both the query text and
+ * the page size are capped. The excerpt length bounds the plain-text snippet
+ * returned per hit.
+ */
+export const CONNECT_SEARCH_QUERY_MAX_LENGTH = 200;
+export const CONNECT_SEARCH_DEFAULT_PAGE_SIZE = 20;
+export const CONNECT_SEARCH_MAX_PAGE_SIZE = 50;
+export const CONNECT_SEARCH_EXCERPT_LENGTH = 240;
 
 /** Characters of a message body included in a conversation-list preview. */
 export const CONNECT_MESSAGE_PREVIEW_LENGTH = 200;

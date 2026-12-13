@@ -335,3 +335,42 @@ Product owner approval: ____________________ Date: ____________
     `tests/integration/modules/tasks/team-responsibility.spec.ts:498` still
     expects 2 and receives 3 on the current date. The task module was verified on
     its own freshly migrated database (168/169) and was not weakened.
+
+## CONNECT-B4 residual notes (2026-12-14)
+
+1. **Connect search has no stemming, prefix, substring or fuzzy matching.**
+   `simple` is whole-word only, which is honest for mixed English/Bengali
+   content but means `invoice` does not match `invoices`. Adding `pg_trgm` or a
+   different configuration requires an approved migration and an index rebuild;
+   neither is included.
+2. **Search pagination is not a consistent snapshot.** It is offset based with a
+   `createdAt`/`id` tie-breaker. Messages inserted between page requests can
+   shift the window; clients should page newest-first and deduplicate by
+   `messageId`.
+3. **Every page runs an exact `COUNT(*)` with the same authorization
+   predicate.** That is what prevents a hidden count from leaking, but a very
+   broad term in a large workspace costs two scans per request. No cached or
+   approximate count was introduced.
+4. **`relevance` is raw `ts_rank`.** It is not normalized to `[0,1]` and is
+   comparable only within a single response. It is `null` for filter-only
+   browsing.
+5. **Reaction counts include users who have since lost conversation access.**
+   Reaction rows are historical conversation data and no cleanup policy has
+   been approved; this is the same stale-row decision recorded for CONNECT-B3.
+6. **A pre-existing cross-suite isolation defect was exposed by suite ordering.**
+   `kpi-workspace.spec.ts` leaves a `kpi-*` MEMBER behind, and
+   `dashboard-top-contributors.spec.ts` fails closed when any MEMBER already
+   exists. Adding the B4 suite changed Jest's size-based order so the KPI suite
+   now runs first. Reproduced deterministically; not caused by CONNECT-B4 and
+   not "fixed" by weakening the guard. The two suites are run in separate groups
+   until the KPI cleanup is corrected.
+7. **A Super Admin can create a TEAM channel they cannot read.** TEAM read
+   access requires live Team membership or Team administration, so the creating
+   Super Admin immediately fails the read gate. This is the orphaned-owner class
+   already recorded for CONNECT-B3 and still needs a product decision.
+8. **Search covers message bodies only.** Conversation titles, people and
+   attachments are not searched, and no saved search or search analytics exists.
+9. **Verification used disposable local clusters.** CONNECT-B4 unit and
+   integration suites, plus the non-task and task groups, ran against throwaway
+   PostgreSQL 18.1 clusters; the shared Neon database and `.env.test.local` were
+   never contacted or modified.

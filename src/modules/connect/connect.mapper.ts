@@ -11,10 +11,13 @@ import type {
   ChatParticipantResponse,
   ChatReactionRow,
   ChatReactionSummary,
+  ChatSearchResultResponse,
   ChatTeamSummary,
   ChatUserRow,
   ChatUserSummary,
 } from './connect.interface.js';
+import type { SearchSqlRow } from './connect-search.query.js';
+import { buildSearchExcerpt } from './connect-search.query.js';
 
 export function mapChatUser(row: ChatUserRow): ChatUserSummary {
   return {
@@ -163,4 +166,76 @@ export function resolveConversationTitle(
   );
 
   return counterpart?.user.name ?? 'Direct message';
+}
+
+/**
+ * Maps one authorized search row to the public contract.
+ *
+ * The SQL already resolved the direct counterpart from the viewer's side, so a
+ * DM result never reveals the conversation's other internal id. `relevance` is
+ * rounded to six decimals because raw `ts_rank` output is noisy and not meant
+ * to be compared with exact equality by a client.
+ */
+export function mapSearchResult(
+  row: SearchSqlRow,
+  text: string | null,
+): ChatSearchResultResponse {
+  const counterpart =
+    row.counterpartPublicId !== null &&
+    row.counterpartName !== null &&
+    row.counterpartRole !== null &&
+    row.counterpartStatus !== null
+      ? {
+          id: row.counterpartPublicId,
+          name: row.counterpartName,
+          role: row.counterpartRole,
+          status: row.counterpartStatus,
+        }
+      : null;
+
+  const title =
+    row.conversationType === 'CHANNEL'
+      ? (row.channelName ?? 'Channel')
+      : (counterpart?.name ?? 'Direct message');
+
+  const channel =
+    row.conversationType === 'CHANNEL' &&
+    row.channelName !== null &&
+    row.channelVisibility !== null
+      ? {
+          name: row.channelName,
+          visibility: row.channelVisibility,
+          team:
+            row.channelTeamPublicId !== null && row.channelTeamName !== null
+              ? {
+                  id: row.channelTeamPublicId,
+                  name: row.channelTeamName,
+                }
+              : null,
+        }
+      : null;
+
+  return {
+    messageId: row.messagePublicId,
+    conversation: {
+      id: row.conversationPublicId,
+      type: row.conversationType,
+      title,
+      channel,
+      counterpart: row.conversationType === 'DIRECT' ? counterpart : null,
+    },
+    author: {
+      id: row.authorPublicId,
+      name: row.authorName,
+      role: row.authorRole,
+      status: row.authorStatus,
+    },
+    excerpt: buildSearchExcerpt(row.body, text),
+    sequence: row.sequence.toString(),
+    createdAt: row.createdAt.toISOString(),
+    relevance:
+      text === null || row.relevance === null
+        ? null
+        : Math.round(row.relevance * 1_000_000) / 1_000_000,
+  };
 }

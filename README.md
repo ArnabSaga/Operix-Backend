@@ -753,10 +753,13 @@ so an empty environment fails before any test runs.
 - Inventory V1
 - Standardized local and selected distributed rate limiting
 - Authenticated real-time Connect transport on a single Node instance
+- Authorized Connect message search over PostgreSQL full-text
 
 ### Deferred
 
 - Distributed real-time fan-out (multi-instance/Redis adapter, serverless hosting)
+- Connect search stemming, prefix/substring and fuzzy matching (`pg_trgm`)
+- Connect saved searches and search analytics
 - CSV and PDF exports
 - Stored or scheduled exports
 - Management Report attachments
@@ -765,6 +768,29 @@ so an empty environment fails before any test runs.
 - Warehouse, procurement, valuation, batch, expiry, serial number, barcode
 - Automatic task assignment
 - Production deployment hardening
+
+---
+
+## Connect Message Search
+
+CONNECT-B4 adds `GET /api/v1/connect/search`, an authorized message search over
+the CONNECT-B1 PostgreSQL full-text index. Every filter is optional: `q`,
+`conversationId` (also the channel identifier), `senderId`, `from`, `to`, `sort`
+(`relevance`, `newest`, `oldest`), `page` and `limit` (maximum 50).
+
+Authorization is applied inside the SQL statement, not after it: the participant
+row is a join predicate and a TEAM channel additionally requires live Team
+membership or Team administration. A message the caller cannot read is never a
+candidate and never affects `total`. A Super Admin has no bypass, an inaccessible
+`conversationId` keeps the privacy-safe `404 CONNECT_CONVERSATION_NOT_FOUND`
+result, and an unknown `senderId` returns an empty page.
+
+The query uses `websearch_to_tsquery('simple', ...)` against the existing GIN
+index, so it supports keywords, multiple keywords and quoted phrases but no
+stemming, prefix, substring or fuzzy matching. Responses contain public UUIDs, a
+decimal-string sequence, a plain-text excerpt (no HTML, safe for React text
+rendering) and `relevance` only when `q` is present. Verification and the full
+contract are in `resource/connect-b4-handoff.md`.
 
 ---
 

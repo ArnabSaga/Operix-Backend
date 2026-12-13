@@ -338,3 +338,37 @@ no existing module behaviour was altered. The full record is
 
 See `resource/connect-b3-handoff.md` for the full design, event payloads,
 verification results and deployment prerequisites.
+
+## 17. CONNECT-B4 message search contract (2026-12-14)
+
+- `GET /api/v1/connect/search` is the only Connect search surface. Parameters
+  are `q`, `conversationId`, `senderId`, `from`, `to`, `sort`, `page` and
+  `limit`; every one is optional and whitelisted. A channel is addressed by its
+  conversation public UUID, because CONNECT-B2 already returns the conversation
+  UUID as a channel's `id`.
+- Authorization is a join predicate in the same statement as the full-text
+  match: participant row, plus live Team membership or Team administration for
+  TEAM channels. No message is fetched and filtered in memory, and `total` uses
+  the identical predicate, so an unauthorized message or count is never
+  observable. A Super Admin has no bypass.
+- The `conversationId` filter reuses `ChatAccessService.loadReadableConversation`
+  and therefore keeps the privacy-safe `404 CONNECT_CONVERSATION_NOT_FOUND`
+  result. An unknown `senderId` returns an empty page instead of a 404 so the
+  endpoint cannot confirm account existence.
+- The query predicate is textually identical to the CONNECT-B1 GIN expression
+  `to_tsvector('simple', "body") @@ websearch_to_tsquery('simple', $1)`.
+  `simple` is whole-word only: no stemming, prefix, substring, fuzzy or
+  multilingual stemming is implemented, and `pg_trgm` is not installed.
+- Responses expose public UUIDs, a decimal-string sequence, a plain-text
+  excerpt of at most 240 characters, and `relevance` only for text queries
+  (`null` for a filter-only browse). No internal cuid and no database-authored
+  HTML is returned.
+- Paging is offset based (`page`/`limit`, maximum 50) with a deterministic
+  `createdAt`/`id` tie-breaker. It is not a consistent snapshot across inserts.
+- Reactions remain REST-only and idempotent. A mutation publishes
+  `reaction:changed` only when a row actually changed, and the payload stays
+  viewer-neutral (`{emoji, count}`); the actor's `reactedByViewer` exists only in
+  the REST response.
+
+See `resource/connect-b4-handoff.md` for the full design, contract, `EXPLAIN`
+evidence, verification results and limitations.

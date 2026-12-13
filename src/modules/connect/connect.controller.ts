@@ -26,11 +26,13 @@ import { ChatMessageService } from './chat-message.service.js';
 import { ChatPresenceService } from './chat-presence.service.js';
 import { ChatReactionService } from './chat-reaction.service.js';
 import { ChatReadPositionService } from './chat-read-position.service.js';
+import { ChatSearchService } from './chat-search.service.js';
 import { AddReactionDto } from './dto/add-reaction.dto.js';
 import { CreateDirectConversationDto } from './dto/create-direct-conversation.dto.js';
 import { ListMessagesQueryDto } from './dto/list-messages-query.dto.js';
 import { ListRecipientQueryDto } from './dto/list-recipient-query.dto.js';
 import { MarkReadDto } from './dto/mark-read.dto.js';
+import { SearchMessagesQueryDto } from './dto/search-messages-query.dto.js';
 import { SendMessageDto } from './dto/send-message.dto.js';
 import { UpdatePresenceDto } from './dto/update-presence.dto.js';
 
@@ -53,7 +55,21 @@ export class ConnectController {
     private readonly reactions: ChatReactionService,
     private readonly readPositions: ChatReadPositionService,
     private readonly presence: ChatPresenceService,
+    private readonly search: ChatSearchService,
   ) {}
+
+  /**
+   * CONNECT-B4 — authorized message search. Every filter is optional; without
+   * `q` this is a bounded browse of the viewer's readable messages rather than a
+   * ranked search. A channel is addressed by its conversation public UUID.
+   */
+  @Get('search')
+  searchMessages(
+    @CurrentViewer() viewer: OperixViewer,
+    @Query() query: SearchMessagesQueryDto,
+  ) {
+    return this.search.searchMessages(viewer, query);
+  }
 
   @Get('recipients')
   listRecipients(

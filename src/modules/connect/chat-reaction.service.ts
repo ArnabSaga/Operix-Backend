@@ -1,13 +1,9 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { Prisma } from '../../../generated/prisma/client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
 import { AppException } from '../../shared/errors/app.exception.js';
 import { ChatAccessService } from './chat-access.service.js';
-import {
-  CONNECT_ERROR_CODE,
-  PRISMA_UNIQUE_VIOLATION_CODE,
-} from './connect.constant.js';
+import { CONNECT_ERROR_CODE } from './connect.constant.js';
 import type { ReactionMutationResponse } from './connect.interface.js';
 import { aggregateReactions } from './connect.mapper.js';
 import { assertReactionEmoji } from './dto/add-reaction.dto.js';
@@ -17,6 +13,11 @@ import { ConnectEventPublisher } from './realtime/connect-event.publisher.js';
  * Reactions are idempotent by construction: the primary key is
  * `(messageId, userId, emoji)`, so a repeated add is a no-op and a repeated
  * remove deletes nothing. Real-time broadcast is CONNECT-B3.
+ *
+ * CONNECT-B4 hardened one contract detail: both mutations now publish only when
+ * the committed statement actually changed a row. Previously a duplicate add
+ * re-broadcast `reaction:changed {action: 'ADDED'}` for a state that had not
+ * changed.
  */
 @Injectable()
 export class ChatReactionService {
@@ -41,35 +42,27 @@ export class ChatReactionService {
       messagePublicId,
     );
 
-    try {
-      await this.prisma.chatReaction.upsert({
-        where: {
-          messageId_userId_emoji: {
-            messageId,
-            userId: viewer.userId,
-            emoji,
-          },
-        },
-        create: { messageId, userId: viewer.userId, emoji },
-        update: {},
-        select: { messageId: true },
-      });
-    } catch (error) {
-      // A concurrent identical add is a successful no-op, not a failure.
-      if (!isUniqueViolation(error)) {
-        throw error;
-      }
-    }
+    // `ON CONFLICT DO NOTHING` on the `(messageId, userId, emoji)` primary key.
+    // A repeated add is a successful no-op, and the returned count tells us
+    // whether anything actually changed so a duplicate request cannot emit a
+    // spurious ADDED broadcast.
+    const inserted = await this.prisma.chatReaction.createMany({
+      data: [{ messageId, userId: viewer.userId, emoji }],
+      skipDuplicates: true,
+    });
 
     const reactions = await this.loadReactionSummary(messageId, viewer.userId);
-    await this.publish(
-      conversationPublicId,
-      messagePublicId,
-      viewer.userId,
-      emoji,
-      'ADDED',
-      reactions,
-    );
+
+    if (inserted.count > 0) {
+      await this.publish(
+        conversationPublicId,
+        messagePublicId,
+        viewer.userId,
+        emoji,
+        'ADDED',
+        reactions,
+      );
+    }
 
     return {
       messageId: messagePublicId,
@@ -174,11 +167,4 @@ export class ChatReactionService {
 
     return aggregateReactions(rows, viewerId);
   }
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    error instanceof Prisma.PrismaClientKnownRequestError &&
-    error.code === PRISMA_UNIQUE_VIOLATION_CODE
-  );
 }

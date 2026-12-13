@@ -141,6 +141,52 @@ export interface ChatRecipientResponse {
   dmEligible: boolean;
 }
 
+/**
+ * CONNECT-B4 — message search contract.
+ *
+ * A search hit never exposes a conversation the viewer cannot already read, an
+ * internal cuid, or a database-generated HTML fragment. `relevance` is `null`
+ * when the request had no text query, because a filter-only browse has no rank
+ * and a fabricated `0` would be a lie.
+ */
+export type ChatSearchSort = 'relevance' | 'newest' | 'oldest';
+
+export interface ChatSearchChannelSummary {
+  name: string;
+  visibility: ChatChannelVisibility;
+  team: ChatTeamSummary | null;
+}
+
+export interface ChatSearchConversationSummary {
+  id: string;
+  type: ChatConversationType;
+  title: string;
+  channel: ChatSearchChannelSummary | null;
+  counterpart: ChatUserSummary | null;
+}
+
+export interface ChatSearchResultResponse {
+  messageId: string;
+  conversation: ChatSearchConversationSummary;
+  author: ChatUserSummary;
+  excerpt: string;
+  sequence: string;
+  createdAt: string;
+  relevance: number | null;
+}
+
+export interface ChatSearchResponse {
+  data: ChatSearchResultResponse[];
+  meta: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    sort: ChatSearchSort;
+    query: string | null;
+  };
+}
+
 export interface ChatRecipientListResponse {
   data: ChatRecipientResponse[];
   meta: {

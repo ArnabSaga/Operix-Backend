@@ -9,6 +9,7 @@ import { ChatMessageService } from './chat-message.service.js';
 import { ChatPresenceService } from './chat-presence.service.js';
 import { ChatReactionService } from './chat-reaction.service.js';
 import { ChatReadPositionService } from './chat-read-position.service.js';
+import { ChatSearchService } from './chat-search.service.js';
 import { ConnectChannelController } from './connect-channel.controller.js';
 import { ConnectController } from './connect.controller.js';
 import { ConnectEventPublisher } from './realtime/connect-event.publisher.js';
@@ -45,6 +46,7 @@ import { ConnectWsAuthService } from './realtime/connect-ws-auth.service.js';
     ChatReadPositionService,
     ChatPresenceService,
     ChatChannelService,
+    ChatSearchService,
     {
       provide: CONNECT_REALTIME_OPTIONS,
       inject: [ConfigService],
