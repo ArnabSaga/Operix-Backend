@@ -10,6 +10,8 @@ import {
 } from '../../../generated/prisma/enums';
 import { APP_ERROR_CODE } from '../../../src/shared/errors/app-error-code.constant';
 import { OperixThrottlerGuard } from '../../../src/shared/rate-limit/operix-throttler.guard';
+import { OperixUserThrottlerGuard } from '../../../src/shared/rate-limit/operix-user-throttler.guard';
+import { OPERIX_USER_THROTTLED_METADATA_KEY } from '../../../src/shared/rate-limit/user-throttled.decorator';
 import { DistributedRateLimitGuard } from '../../../src/shared/rate-limit/rate-limit.guard';
 import { ApiRateLimitService } from '../../../src/shared/rate-limit/rate-limit.service';
 
@@ -195,6 +197,59 @@ describe('DistributedRateLimitGuard', () => {
       status: 401,
     });
     expect(limiter.consume).not.toHaveBeenCalled();
+  });
+});
+
+describe('user-throttled route exemption', () => {
+  const markedHandler = (): void => {
+    // Test-only handler used as metadata target.
+  };
+
+  function contextFor(handler: () => void): ExecutionContext {
+    return {
+      getHandler: () => handler,
+      getClass: () => class TestController {},
+    } as unknown as ExecutionContext;
+  }
+
+  it('skips the address-keyed guard for a marked handler', async () => {
+    Reflect.defineMetadata(
+      OPERIX_USER_THROTTLED_METADATA_KEY,
+      true,
+      markedHandler,
+    );
+    const storage = { increment: jestApi.fn() };
+    const guard = new OperixThrottlerGuard(
+      [{ name: 'default', ttl: 60_000, limit: 100 }],
+      storage,
+      new Reflector(),
+    );
+
+    await expect(guard.canActivate(contextFor(markedHandler))).resolves.toBe(
+      true,
+    );
+    expect(storage.increment).not.toHaveBeenCalled();
+  });
+
+  it('does not skip the per-user guard', async () => {
+    class ExposedUserGuard extends OperixUserThrottlerGuard {
+      expose(): Promise<boolean> {
+        return this.shouldSkip();
+      }
+    }
+
+    Reflect.defineMetadata(
+      OPERIX_USER_THROTTLED_METADATA_KEY,
+      true,
+      markedHandler,
+    );
+    const guard = new ExposedUserGuard(
+      [{ name: 'default', ttl: 60_000, limit: 100 }],
+      {} as ThrottlerStorage,
+      new Reflector(),
+    );
+
+    await expect(guard.expose()).resolves.toBe(false);
   });
 });
 

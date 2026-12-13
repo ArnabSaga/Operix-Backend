@@ -410,3 +410,46 @@ Product owner approval: ____________________ Date: ____________
     integration suites, the non-task group and the task module ran against
     throwaway PostgreSQL 18.1 databases; the shared Neon database and
     `.env.test.local` were never contacted or modified.
+
+## CONNECT-AI1 residual notes (2026-12-14)
+
+1. **Summaries are stateless.** No summary, history or cache is persisted, so a
+   user cannot reopen a previous summary and identical requests call the provider
+   again. Saved summaries would need an explicit schema and retention decision.
+2. **Provider data handling is a deployment prerequisite.** Authorized message
+   text is sent to the configured Gemini service. Enabling the feature in a real
+   deployment requires confirming that the provider's data-handling terms meet
+   the organization's requirements; the repository cannot prove that approval.
+3. **The cooldown is single-instance.** The 30-second per-user/per-conversation
+   cooldown is in-process, like the CONNECT-B3 rate limits. A multi-instance
+   deployment shares no cooldown state; the per-user hourly throttler remains the
+   cross-request budget. A distributed quota needs shared infrastructure that is
+   not approved. A failed provider call still consumes the cooldown. The route is
+   marked `@UserThrottled()` so the address-keyed global guard is skipped; the
+   five-per-hour budget is per authenticated user only and cannot become a
+   per-IP outage behind a NAT.
+4. **Summaries are bounded samples.** Very long ranges keep only the newest 200
+   messages or 20,000 characters and disclose the truncation. `LAST_50`
+   intentionally covers only the latest 50 messages. The summary is therefore
+   never a complete-history guarantee.
+5. **Selection is sequence-based.** `TODAY` and `CUSTOM` filter on stored
+   `createdAt` while ordering by the conversation sequence. Clock skew between
+   app instances could in principle place a message near a boundary differently
+   from a pure timestamp sort; the sequence still defines a stable input order.
+6. **No deletion workflow exists.** Hard-deleted rows are naturally absent, but
+   there is no soft-delete column, so no explicit deletion filter is applied.
+   Introducing soft deletion would require updating both this selection and the
+   shared unread helper.
+7. **Language handling is model-driven.** The instruction prefers the dominant
+   conversation language, but there is no explicit output-language option, no
+   translation feature and no deterministic language assertion.
+8. **Quality is bounded by the model and the input.** Output validation enforces
+   shape, lengths, array bounds and source-reference membership, not factual
+   truth. Users must verify important details against the original messages.
+9. **The pre-existing task integration failure is unchanged.**
+   `tests/integration/modules/tasks/team-responsibility.spec.ts:498` still
+   expects 2 and receives 3 on the current date. CONNECT-AI1 did not touch the
+   task module or weaken the test.
+10. **Verification used a disposable local cluster.** CONNECT-AI1 unit and
+    integration suites ran against a throwaway PostgreSQL 18.1 database; the
+    shared Neon database and `.env.test.local` were never contacted or modified.

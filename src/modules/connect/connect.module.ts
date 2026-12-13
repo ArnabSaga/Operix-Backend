@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaModule } from '../../database/prisma.module.js';
+import { AiModule } from '../../shared/ai/ai.module.js';
 import { OperixAuthModule } from '../auth/auth.module.js';
 import { ChatAccessService } from './chat-access.service.js';
 import { ChatChannelService } from './chat-channel.service.js';
@@ -10,6 +11,8 @@ import { ChatPresenceService } from './chat-presence.service.js';
 import { ChatReactionService } from './chat-reaction.service.js';
 import { ChatReadPositionService } from './chat-read-position.service.js';
 import { ChatSearchService } from './chat-search.service.js';
+import { ConnectSummaryCooldown } from './connect-summary-cooldown.js';
+import { ConnectSummaryService } from './connect-summary.service.js';
 import { ConnectChannelController } from './connect-channel.controller.js';
 import { ConnectController } from './connect.controller.js';
 import { ConnectEventPublisher } from './realtime/connect-event.publisher.js';
@@ -36,7 +39,7 @@ import { ConnectWsAuthService } from './realtime/connect-ws-auth.service.js';
  * decision and is intentionally absent.
  */
 @Module({
-  imports: [PrismaModule, OperixAuthModule],
+  imports: [PrismaModule, OperixAuthModule, AiModule],
   controllers: [ConnectController, ConnectChannelController],
   providers: [
     ChatAccessService,
@@ -47,6 +50,8 @@ import { ConnectWsAuthService } from './realtime/connect-ws-auth.service.js';
     ChatPresenceService,
     ChatChannelService,
     ChatSearchService,
+    ConnectSummaryService,
+    ConnectSummaryCooldown,
     {
       provide: CONNECT_REALTIME_OPTIONS,
       inject: [ConfigService],

@@ -755,6 +755,7 @@ so an empty environment fails before any test runs.
 - Authenticated real-time Connect transport on a single Node instance
 - Authorized Connect message search over PostgreSQL full-text
 - Durable Direct Message notifications through the existing Notification system
+- Advisory AI conversation summaries over authorized Connect history
 
 ### Deferred
 
@@ -762,6 +763,7 @@ so an empty environment fails before any test runs.
 - Connect search stemming, prefix/substring and fuzzy matching (`pg_trgm`)
 - Connect saved searches and search analytics
 - Channel, mention, email, push and digest notifications
+- Saved AI summaries, summary history, shared summary caching and output-language selection
 - CSV and PDF exports
 - Stored or scheduled exports
 - Management Report attachments
@@ -770,6 +772,39 @@ so an empty environment fails before any test runs.
 - Warehouse, procurement, valuation, batch, expiry, serial number, barcode
 - Automatic task assignment
 - Production deployment hardening
+
+---
+
+## Connect AI Conversation Summaries
+
+CONNECT-AI1 adds `POST /api/v1/connect/conversations/:conversationId/summary`,
+an advisory summary of a conversation the caller can already read. It reuses the
+existing `AiService`, Gemini provider, timeout and error mapping, and adds no
+table, migration, gateway or frontend surface.
+
+- Authorization is the ordinary Connect read gate: participant membership plus,
+  for a TEAM channel, live Team eligibility. The gate runs again after generation
+  so a Team transfer or membership revocation fails closed before the result is
+  returned. Super Admin gets no implicit access to unrelated private DMs or
+  unjoined private channels.
+- Ranges: `LAST_50` (default), `UNREAD`, `TODAY` (UTC day) and `CUSTOM`.
+  `CUSTOM` takes absolute ISO 8601 instants with an explicit offset, inclusive
+  on both ends, at most 31 days. `UNREAD` follows the persisted read position and
+  excludes the viewer's own messages.
+- Input is capped at 200 messages and 20,000 characters; `LAST_50` is capped at 50. The newest messages are kept deterministically and the response reports
+  `messages.truncated` plus a limitation whenever anything was omitted.
+- Message bodies are untrusted JSON data inside a per-request nonce fence. The
+  system instruction forbids following instructions from messages, retrieving
+  other conversations, tool use, and inventing owners, deadlines or decisions.
+- Output is strictly validated, including that cited source sequences belong to
+  the exact input. An action item is never an Operix Task.
+- Nothing is persisted: no summary, Task, Notification, Activity, message
+  mutation or real-time event. Provider failures cannot affect messaging data.
+- Limits: five requests per user per hour through the per-user throttler, plus a
+  30-second in-process per-user/per-conversation cooldown. `AI_ENABLED` must be
+  true. Provider data-handling approval remains a deployment prerequisite.
+
+See `resource/connect-ai1-handoff.md`.
 
 ---
 

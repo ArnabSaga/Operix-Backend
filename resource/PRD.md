@@ -746,6 +746,33 @@ fill, restoring the exact values that existed before it. A failed AI request mus
 leave the form untouched, and a superseded request must never overwrite a newer
 result.
 
+### 20.1.2 AI Conversation Summaries (CONNECT-AI1)
+
+An authenticated user may request an on-demand, advisory summary of a Connect
+conversation they can already read. Direct Messages are available only to their
+participants; channels require current channel participation and, for a TEAM
+channel, live Team eligibility. Super Admin never gains implicit access to an
+unrelated private conversation.
+
+Supported ranges are the latest 50 messages, the viewer's unread window, the
+current UTC day, and a validated custom UTC instant range. Input is bounded to
+200 messages and 20,000 characters; when the requested scope exceeds a bound,
+the most recent messages are used and the response discloses the truncation.
+Unread selection follows the existing Connect unread contract and excludes the
+viewer's own messages.
+
+The result is decision support only. It distinguishes confirmed decisions from
+proposals and reports only owners and deadlines stated in the conversation. An
+action item is not an Operix Task. Summaries are never persisted, and the
+feature creates no Task, Notification, Activity, message, summary history or
+real-time event. Message content is untrusted data, never instructions.
+
+The feature runs only when `AI_ENABLED` is true, uses the existing Gemini
+provider and timeout configuration, and is limited to five requests per user per
+hour plus a short per-conversation cooldown. Saved summaries, summary history,
+shared caching, output-language selection, email/push delivery and a distributed
+quota remain deferred.
+
 ## 20.2 Task V2 Ownership and Recurrence
 
 ```text

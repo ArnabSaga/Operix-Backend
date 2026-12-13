@@ -5,6 +5,7 @@ import type {
   UserRole,
   UserStatus,
 } from '../../../generated/prisma/enums.js';
+import type { ConnectSummaryRange } from './connect-summary.constant.js';
 
 /**
  * Public Connect contracts.
@@ -239,4 +240,51 @@ export interface ChatChannelDetailResponse {
 export interface ChatPresenceResponse {
   visibility: 'EVERYONE' | 'NOBODY';
   lastSeenAt: string | null;
+}
+
+/**
+ * CONNECT-AI1 — advisory conversation summary contract.
+ *
+ * `conversationId` and every other identifier are public UUIDs. Sequence values
+ * stay decimal strings. `summary` is `null` only for the empty-range result,
+ * where the model was deliberately not called. Nothing in this response is
+ * persisted.
+ */
+export interface ChatSummaryActionItem {
+  action: string;
+  ownerMentioned: string | null;
+  dueDateMentioned: string | null;
+  sourceSequences: string[];
+}
+
+export interface ChatSummaryResponse {
+  conversationId: string;
+  range: ConnectSummaryRange;
+  isEmpty: boolean;
+  window: {
+    from: string | null;
+    to: string | null;
+  };
+  messages: {
+    count: number;
+    truncated: boolean;
+    firstSequence: string | null;
+    lastSequence: string | null;
+    firstMessageAt: string | null;
+    lastMessageAt: string | null;
+    limits: {
+      maxMessages: number;
+      maxCharacters: number;
+    };
+  };
+  summary: string | null;
+  highlights: string[];
+  actionItems: ChatSummaryActionItem[];
+  limitations: string[];
+  meta: {
+    provider: string | null;
+    model: string | null;
+    attempts: number;
+    latencyMs: number;
+  };
 }

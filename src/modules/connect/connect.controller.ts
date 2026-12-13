@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { UserRole } from '../../../generated/prisma/enums.js';
 import { AccountStatusGuard } from '../../shared/auth/account-status.guard.js';
 import { CurrentViewer } from '../../shared/auth/current-viewer.decorator.js';
@@ -21,12 +22,19 @@ import { ViewerContextGuard } from '../../shared/auth/viewer-context.guard.js';
 import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
 import { PublicIdPipe } from '../../shared/identity/public-id.pipe.js';
 import { PaginationQueryDto } from '../../shared/pagination/pagination.dto.js';
+import { OperixUserThrottlerGuard } from '../../shared/rate-limit/operix-user-throttler.guard.js';
+import { UserThrottled } from '../../shared/rate-limit/user-throttled.decorator.js';
 import { ChatConversationService } from './chat-conversation.service.js';
 import { ChatMessageService } from './chat-message.service.js';
 import { ChatPresenceService } from './chat-presence.service.js';
 import { ChatReactionService } from './chat-reaction.service.js';
 import { ChatReadPositionService } from './chat-read-position.service.js';
 import { ChatSearchService } from './chat-search.service.js';
+import {
+  CONNECT_SUMMARY_RATE_TTL_MS,
+  CONNECT_SUMMARY_REQUESTS_PER_HOUR,
+} from './connect-summary.constant.js';
+import { ConnectSummaryService } from './connect-summary.service.js';
 import { AddReactionDto } from './dto/add-reaction.dto.js';
 import { CreateDirectConversationDto } from './dto/create-direct-conversation.dto.js';
 import { ListMessagesQueryDto } from './dto/list-messages-query.dto.js';
@@ -34,6 +42,7 @@ import { ListRecipientQueryDto } from './dto/list-recipient-query.dto.js';
 import { MarkReadDto } from './dto/mark-read.dto.js';
 import { SearchMessagesQueryDto } from './dto/search-messages-query.dto.js';
 import { SendMessageDto } from './dto/send-message.dto.js';
+import { SummarizeConversationDto } from './dto/summarize-conversation.dto.js';
 import { UpdatePresenceDto } from './dto/update-presence.dto.js';
 
 /**
@@ -56,6 +65,7 @@ export class ConnectController {
     private readonly readPositions: ChatReadPositionService,
     private readonly presence: ChatPresenceService,
     private readonly search: ChatSearchService,
+    private readonly summaries: ConnectSummaryService,
   ) {}
 
   /**
@@ -130,6 +140,31 @@ export class ConnectController {
     @Body() dto: MarkReadDto,
   ) {
     return this.readPositions.markRead(viewer, conversationId, dto);
+  }
+
+  /**
+   * CONNECT-AI1 — advisory summary of a conversation the caller can read.
+   *
+   * Authorization is the ordinary Connect read gate, re-checked after
+   * generation. The route is POST because it may consume provider quota, but it
+   * creates no record and returns the summary inline only.
+   */
+  @Post('conversations/:conversationId/summary')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(OperixUserThrottlerGuard)
+  @UserThrottled()
+  @Throttle({
+    default: {
+      limit: CONNECT_SUMMARY_REQUESTS_PER_HOUR,
+      ttl: CONNECT_SUMMARY_RATE_TTL_MS,
+    },
+  })
+  summarizeConversation(
+    @CurrentViewer() viewer: OperixViewer,
+    @Param('conversationId', PublicIdPipe) conversationId: string,
+    @Body() dto: SummarizeConversationDto,
+  ) {
+    return this.summaries.summarizeConversation(viewer, conversationId, dto);
   }
 
   @Post('conversations/:conversationId/messages/:messageId/reactions')

@@ -404,3 +404,52 @@ evidence, verification results and limitations.
 
 See `resource/connect-n1-handoff.md` for the full design, contract,
 verification results and limitations.
+
+## 19. CONNECT-AI1 conversation summary contract (2026-12-14)
+
+- `POST /api/v1/connect/conversations/:conversationId/summary` returns an
+  advisory, read-only summary. The caller must already hold the CONNECT-B2 read
+  grant: a participant row plus, for a TEAM channel, live Team eligibility. The
+  gate is re-run after generation, so a Team transfer or membership revocation
+  during a slow model call fails closed before the summary is released. A Super
+  Admin has no implicit access to an unrelated Direct Message or private channel.
+- Ranges are `LAST_50` (default), `UNREAD`, `TODAY` and `CUSTOM`.
+  `TODAY` uses the UTC calendar day. `CUSTOM` requires absolute ISO 8601
+  instants with an explicit `Z` or offset, treats both bounds as inclusive,
+  rejects reversed ranges, and caps the span at 31 days. Bounds supplied for a
+  non-CUSTOM range are rejected rather than ignored.
+- `UNREAD` reuses the CONNECT-B2 read position and sender-exclusion rule. A
+  future or corrupt read cursor is clamped to the committed sequence counter and
+  never selects messages the viewer did not receive.
+- Input is bounded to 200 messages and 20,000 UTF-16 characters; `LAST_50` is
+  capped at 50. Selection is deterministic: the newest messages in scope are
+  kept, then restored to chronological order. `messages.truncated` and a
+  server limitation disclose any count, fixed-window or character truncation.
+- The shared `AiService` and Gemini provider are reused. No second provider,
+  SDK or model configuration exists. Output is schema-constrained and then
+  strictly validated, including that every cited source sequence belongs to the
+  exact input. A fabricated reference is invalid output, retried at most once.
+- Conversation content is transport-safe untrusted data: each message is JSON
+  serialized inside a per-request nonce fence. The server-owned system
+  instruction never interpolates conversation text, forbids instruction
+  following, cross-conversation retrieval, tool use and invented owners,
+  deadlines, decisions or commitments. An action item is never an Operix Task.
+- Nothing is persisted: no summary table/history, Task, Notification, Activity,
+  message mutation, real-time event or shared cache. A provider failure cannot
+  affect messaging records. Logs contain only role, conversation type, range,
+  counts, attempts, latency and outcome - never message bodies, prompts,
+  generated text or conversation identifiers.
+- Abuse controls are five requests per user per hour through the existing
+  per-user throttler, plus a 30-second in-process per-user/per-conversation
+  cooldown. The route is marked `@UserThrottled()` so the globally registered
+  address-keyed guard skips it; `OperixUserThrottlerGuard` remains the
+  identity-scoped control and a long per-user window cannot become a per-IP
+  outage. The cooldown is single-instance and is not described as a distributed
+  quota. Existing `AI_DISABLED`, timeout, provider-unavailable, rate-limit,
+  invalid-output and account-status errors are reused.
+- No schema, migration, gateway, Redis dependency, notification change or
+  frontend change was added. Provider data-handling approval remains a
+  deployment prerequisite.
+
+See `resource/connect-ai1-handoff.md` for the full design, contract,
+verification results and limitations.
