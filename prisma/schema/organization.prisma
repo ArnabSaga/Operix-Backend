@@ -17,6 +17,7 @@ model Team {
   registrationRequests RegistrationRequest[]
   kpiObjectives KpiObjective[]
   kpiTargets KpiTarget[]
+  chatChannels ChatChannel[] @relation("TeamChatChannels")
 
   @@index([adminId])
   @@map("team")

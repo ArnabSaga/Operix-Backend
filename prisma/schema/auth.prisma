@@ -54,6 +54,15 @@ model User {
   kpiObjectives KpiObjective[] @relation("KpiObjectiveCreator")
   kpiTargets    KpiTarget[]    @relation("KpiTargetEditor")
 
+  chatChannelsOwned          ChatChannel[]      @relation("ChatChannelOwner")
+  chatMessagesAuthored       ChatMessage[]      @relation("ChatMessageAuthor")
+  chatParticipations         ChatParticipant[]  @relation("ChatParticipantUser")
+  chatReactions              ChatReaction[]     @relation("ChatReactionUser")
+  chatReadPositions          ChatReadPosition[] @relation("ChatReadPositionUser")
+  chatPresence               ChatPresence?      @relation("ChatPresenceUser")
+  chatDirectConversationsOne ChatConversation[] @relation("ChatDirectOneUser")
+  chatDirectConversationsTwo ChatConversation[] @relation("ChatDirectTwoUser")
+
   @@map("user")
 }
 

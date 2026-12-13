@@ -208,3 +208,46 @@ Product owner approval: ____________________ Date: ____________
    plus an in-memory HTTP application (authentication, account status, role,
    restricted-field rejection and subject-free isolation); no destructive
    integration run was performed against shared Neon.
+
+## CONNECT-B1 residual notes (2026-12-13)
+
+1. **Verification used a disposable local cluster.** All migration and
+   constraint checks ran against a throwaway PostgreSQL 18 cluster at
+   `localhost:55432` (`operix_connect_b1`); test runs pointed `DATABASE_URL` at a
+   separate empty local database so the disposable preflight passed. The shared
+   Neon database and `.env.test.local` were never contacted or modified. The
+   workspace still has no persistent `TEST_DATABASE_URL` for CI.
+2. **Message ordering is a transaction contract, not a database trigger.** The
+   unique `(conversationId, sequence)` index blocks duplicate allocation, but the
+   database cannot prove that a writer advanced `sequenceCounter` before
+   inserting. CONNECT-B2 must keep a single send path and test concurrent sends
+   and rollback.
+3. **Participant exactness is not database-enforced.** A foreign key or CHECK
+   cannot prove that a `DIRECT` conversation has exactly two matching
+   participants or that a `CHANNEL` conversation has exactly one channel row.
+   These are B2 transaction invariants and require integration tests.
+4. **Team channel membership must be synchronized.** Participant rows are
+   materialized for Team channels. A Team transfer that only deletes
+   `TeamMember` rows leaves stale participants unless B2 re-checks live Team
+   membership on read and hooks membership mutations.
+5. **User and Team deletes now meet `RESTRICT`.** The new foreign keys register
+   referential triggers on `user` and `team`. No delete endpoint exists today,
+   but a future account or Team deletion workflow must delete or reassign
+   Connect rows first.
+6. **Prisma does not model the DM-pair index, the FTS index or the CHECK
+   constraints.** They are authoritative and verified with `pg_indexes` and
+   `pg_constraint`. `prisma migrate dev`/`db push` must not be used to
+   regenerate this area; add an append-only migration instead.
+7. **Full-text configuration `simple` is a product choice.** It favors
+   mixed-language recall over stemming. Changing it requires a new migration
+   that rebuilds the GIN index.
+8. **One pre-existing integration failure was reproduced on the baseline.**
+   `tests/integration/modules/tasks/team-responsibility.spec.ts:498` expects two
+   tasks but receives three when the reconciliation test runs with the real
+   current date (2026-12-13) against its October 2026 fixture. The same failure
+   occurs on a database with only the 23 pre-Connect migrations, so it is not
+   caused by CONNECT-B1 and was left unchanged.
+9. **Deployment and policy decisions remain open:** real-time host (long-lived
+   Node versus Vercel Functions), final DM eligibility, channel creation
+   authority, notification scope, retention, AI-summary quota and presence
+   visibility options. None blocks the B1 schema.

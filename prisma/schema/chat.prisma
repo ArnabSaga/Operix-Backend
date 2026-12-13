@@ -1,0 +1,132 @@
+// Operix Connect V1 — messaging foundation (CONNECT-B1).
+//
+// Database-enforced integrity lives in the SQL migrations:
+//   * CHECK constraints for conversation/channel shape and text bounds,
+//   * composite foreign key that pins a channel to a CHANNEL conversation,
+//   * order-independent DM pair uniqueness,
+//   * GIN full-text index (separate `connect_search` migration).
+//
+// Invariants that a relational row constraint cannot prove (a DIRECT
+// conversation has exactly two matching participants, a CHANNEL conversation
+// has exactly one channel row before it is used) are enforced by the CONNECT-B2
+// creation transaction and covered by integration tests.
+
+model ChatConversation {
+  id              String               @id @default(cuid())
+  publicId        String               @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  type            ChatConversationType
+  directUserOneId String?
+  directUserTwoId String?
+  sequenceCounter BigInt               @default(0)
+  lastMessageAt   DateTime?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  directUserOne User? @relation("ChatDirectOneUser", fields: [directUserOneId], references: [id], onDelete: Restrict)
+  directUserTwo User? @relation("ChatDirectTwoUser", fields: [directUserTwoId], references: [id], onDelete: Restrict)
+
+  channel       ChatChannel?
+  participants  ChatParticipant[]
+  messages      ChatMessage[]
+  readPositions ChatReadPosition[]
+
+  // DM pair uniqueness is a SQL-only expression index (LEAST/GREATEST) so the
+  // database rejects the same pair regardless of insertion order.
+  @@unique([id, type])
+  @@index([lastMessageAt])
+  @@map("chat_conversation")
+}
+
+model ChatChannel {
+  id               String                @id @default(cuid())
+  conversationId   String                @unique
+  conversationType ChatConversationType  @default(CHANNEL)
+  name             String                @db.VarChar(80)
+  description      String?               @db.VarChar(500)
+  visibility       ChatChannelVisibility
+  teamId           String?
+  ownerId          String
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+
+  conversation ChatConversation @relation(fields: [conversationId, conversationType], references: [id, type], onDelete: Cascade)
+  team         Team?            @relation("TeamChatChannels", fields: [teamId], references: [id], onDelete: Restrict)
+  owner        User             @relation("ChatChannelOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+
+  @@unique([conversationId, conversationType])
+  @@index([visibility, teamId])
+  @@index([ownerId])
+  @@map("chat_channel")
+}
+
+model ChatParticipant {
+  conversationId String
+  userId         String
+  role           ChatParticipantRole @default(MEMBER)
+  joinedAt       DateTime            @default(now())
+
+  conversation ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User             @relation("ChatParticipantUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+  @@index([userId])
+  @@map("chat_participant")
+}
+
+model ChatMessage {
+  id              String   @id @default(cuid())
+  publicId        String   @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  conversationId  String
+  sequence        BigInt
+  authorId        String
+  body            String   @db.VarChar(4000)
+  clientMessageId String?  @db.VarChar(100)
+  createdAt       DateTime @default(now())
+
+  conversation ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  author       User             @relation("ChatMessageAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+  reactions    ChatReaction[]
+
+  @@unique([conversationId, sequence])
+  @@unique([authorId, clientMessageId])
+  @@index([authorId, createdAt])
+  @@map("chat_message")
+}
+
+model ChatReaction {
+  messageId String
+  userId    String
+  emoji     String   @db.VarChar(64)
+  createdAt DateTime @default(now())
+
+  message ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User        @relation("ChatReactionUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId, emoji])
+  @@map("chat_reaction")
+}
+
+model ChatReadPosition {
+  conversationId   String
+  userId           String
+  lastReadSequence BigInt   @default(0)
+  lastReadAt       DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  conversation ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User             @relation("ChatReadPositionUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+  @@map("chat_read_position")
+}
+
+model ChatPresence {
+  userId     String                 @id
+  visibility ChatPresenceVisibility @default(EVERYONE)
+  lastSeenAt DateTime?
+  updatedAt  DateTime               @updatedAt
+
+  user User @relation("ChatPresenceUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("chat_presence")
+}

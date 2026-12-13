@@ -232,3 +232,33 @@ record is `resource/user-profile-b1-handoff.md`.
   to its owner.
 - No schema change and no migration. `User.image` is read-only because Operix
   has no avatar write path or file-to-user linkage yet; see the handoff.
+
+## 14. CONNECT-B1 additive database contract (2026-12-13)
+
+The Connect V1 database foundation is additive. No existing table column, index
+or endpoint changed, and no Connect runtime code exists yet. The full record is
+`resource/connect-b1-handoff.md`.
+
+- Seven new tables (`chat_conversation`, `chat_channel`, `chat_participant`,
+  `chat_message`, `chat_reaction`, `chat_read_position`, `chat_presence`) and
+  four enums.
+- `ChatConversation.public_id` is the single public identifier for DMs and
+  channels; internal cuids are never exposed. Message sequences are `BIGINT` and
+  must be serialized as JSON strings.
+- Message order is allocated by atomically advancing
+  `ChatConversation.sequenceCounter` under the conversation row lock inside the
+  send transaction. A later-committing message cannot receive a smaller sequence
+  than an already-visible message. The unique `(conversationId, sequence)`
+  constraint is the backstop.
+- DM pair uniqueness is database-enforced regardless of insertion order (unique
+  expression index over `LEAST`/`GREATEST` of the two endpoint FKs). Channel ↔
+  conversation consistency is database-enforced by a composite FK plus a CHECK.
+  "Exactly two DM participants" and "exactly one channel row" remain B2
+  transaction invariants.
+- `TEAM` channels use `ON DELETE RESTRICT` to `Team`; the Team lifecycle is
+  unchanged.
+- Search uses an expression GIN index with `to_tsvector('simple', body)`; no
+  external search service and no persisted AI summary.
+- Presence is separate from `User.status`. `chat_presence` stores only
+  `lastSeenAt` and a visibility preference; live presence and heartbeats belong
+  to CONNECT-B3 and must not write to PostgreSQL per heartbeat.
