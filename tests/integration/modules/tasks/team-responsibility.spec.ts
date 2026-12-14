@@ -38,6 +38,22 @@ interface Fixture {
   userIds: string[];
 }
 
+/**
+ * RELEASE-S1 deterministic recurrence clock.
+ *
+ * `createTeamRecurrence` builds a monthly series anchored on 2026-10-05 whose
+ * `nextOccurrenceAt` is 2026-11-05T03:00Z. The recurrence scenarios below mean
+ * "the 5 November occurrence has become due". Passing the wall clock instead
+ * made the outcome depend on the calendar: once the real date passed a second
+ * period (5 December), a second reconciliation in the race test legitimately
+ * materialised another occurrence and the expected count of 2 became 3.
+ *
+ * Evaluation is therefore frozen one day after the due occurrence, so exactly
+ * one period is due. Production behaviour is untouched — the service still
+ * receives an explicit `now`.
+ */
+const RECURRENCE_EVALUATION_TIME = new Date('2026-11-06T00:00:00.000Z');
+
 describe('Team responsibility eligibility', () => {
   let pool: Pool | undefined;
   let prisma: PrismaClient | undefined;
@@ -383,7 +399,10 @@ describe('Team responsibility eligibility', () => {
     });
 
     await expect(
-      recurrenceService.reconcileRecurrence(recurrence.id, new Date()),
+      recurrenceService.reconcileRecurrence(
+        recurrence.id,
+        RECURRENCE_EVALUATION_TIME,
+      ),
     ).resolves.toBe('blocked');
 
     expect(
@@ -411,7 +430,10 @@ describe('Team responsibility eligibility', () => {
     });
 
     await expect(
-      recurrenceService.reconcileRecurrence(recurrence.id, new Date()),
+      recurrenceService.reconcileRecurrence(
+        recurrence.id,
+        RECURRENCE_EVALUATION_TIME,
+      ),
     ).resolves.toBe('generated');
 
     const occurrences = await client.task.findMany({
@@ -488,8 +510,14 @@ describe('Team responsibility eligibility', () => {
     });
 
     const results = await Promise.allSettled([
-      recurrenceService.reconcileRecurrence(recurrence.id, new Date()),
-      recurrenceService.reconcileRecurrence(recurrence.id, new Date()),
+      recurrenceService.reconcileRecurrence(
+        recurrence.id,
+        RECURRENCE_EVALUATION_TIME,
+      ),
+      recurrenceService.reconcileRecurrence(
+        recurrence.id,
+        RECURRENCE_EVALUATION_TIME,
+      ),
     ]);
 
     expect(results.every((result) => result.status === 'fulfilled')).toBe(true);

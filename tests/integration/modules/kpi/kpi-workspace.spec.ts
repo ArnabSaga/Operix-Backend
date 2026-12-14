@@ -52,6 +52,17 @@ describe('KPI workspace HTTP and persistence', () => {
   let period: string;
   let priorPeriod: string;
   let futurePeriod: string;
+  /**
+   * RELEASE-S1: everything this suite creates, so `afterAll` can remove it.
+   *
+   * The suite requires a freshly migrated, empty disposable database (the
+   * `user.count() !== 0` guard below) but previously left its four users, two
+   * Teams, Tasks and KPI rows behind. A following count-based suite such as
+   * `dashboard-top-contributors.spec.ts`, which asserts absolute eligible-member
+   * totals, then failed on a reused database.
+   */
+  const createdUserIds: string[] = [];
+  const createdTeamIds: string[] = [];
   const originalEnvironment = { ...process.env };
 
   beforeAll(async () => {
@@ -93,6 +104,12 @@ describe('KPI workspace HTTP and persistence', () => {
     const adminUser = await createUser('admin-a', UserRole.ADMIN);
     const outsideAdmin = await createUser('admin-b', UserRole.ADMIN);
     const memberUser = await createUser('member', UserRole.MEMBER);
+    createdUserIds.push(
+      chiefUser.id,
+      adminUser.id,
+      outsideAdmin.id,
+      memberUser.id,
+    );
     const a = await database.team.create({
       data: {
         name: 'KPI permitted fixture',
@@ -103,6 +120,7 @@ describe('KPI workspace HTTP and persistence', () => {
     const b = await database.team.create({
       data: { name: 'KPI outside fixture', adminId: outsideAdmin.id },
     });
+    createdTeamIds.push(a.id, b.id);
     teamA = a.publicId;
     teamB = b.publicId;
 
@@ -167,6 +185,25 @@ describe('KPI workspace HTTP and persistence', () => {
   }, 60_000);
 
   afterAll(async () => {
+    // RELEASE-S1: restore the empty-database precondition this suite demands.
+    // Deleted in dependency order because every Task, KPI and Team relation is
+    // `onDelete: Restrict`; only rows created by this suite are touched.
+    if (prisma) {
+      await prisma.kpiTarget.deleteMany({
+        where: { editedById: { in: createdUserIds } },
+      });
+      await prisma.kpiObjective.deleteMany({
+        where: { createdById: { in: createdUserIds } },
+      });
+      await prisma.task.deleteMany({
+        where: { createdById: { in: createdUserIds } },
+      });
+      await prisma.teamMember.deleteMany({
+        where: { teamId: { in: createdTeamIds } },
+      });
+      await prisma.team.deleteMany({ where: { id: { in: createdTeamIds } } });
+      await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
+    }
     await app?.close();
     await prisma?.$disconnect();
     for (const key of [...Object.keys(serverConfig), 'DATABASE_URL']) {
