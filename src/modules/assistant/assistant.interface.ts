@@ -49,6 +49,15 @@ export interface AskOperixAnswerDraft {
   limitations: string[];
 }
 
+/**
+ * One prior completed turn supplied to the planner/answer stages for context.
+ * These turns are untrusted data and never authoritative Operix facts.
+ */
+export interface AskOperixConversationTurn {
+  role: 'USER' | 'ASSISTANT';
+  content: string;
+}
+
 export type AskOperixValidationResult<T> =
   { ok: true; value: T } | { ok: false; reason: string };
 

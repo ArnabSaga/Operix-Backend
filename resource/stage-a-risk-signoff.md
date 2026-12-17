@@ -487,3 +487,40 @@ Product owner approval: ____________________ Date: ____________
 9. **Verification used a disposable local cluster.** CONNECT-R1 unit and
    integration suites ran against throwaway PostgreSQL 18.1 databases; the shared
    Neon database and `.env.test.local` were never contacted or modified.
+
+## AI-OPS-B1 residual notes (2026-12-18)
+
+1. **No streaming or real-time AI chat.** Open Ops is request/response only;
+   each send waits for the shared planner/answer deadline. Streaming and
+   WebSockets are not implemented.
+2. **Context is a bounded recent window.** Only the latest 12 messages or 6,000
+   characters of the same owner conversation are sent as context; older turns
+   remain retrievable in paginated history but are not replayed to the model.
+3. **Concurrent sends share a context snapshot.** Two concurrent messages can
+   both read the same prior history before either commits; commit order defines
+   deterministic sequence order (atomic consecutive pairs) and a failed request
+   stores nothing, but no distributed lock is held across provider calls.
+4. **Historical answers are stored snapshots.** A message persists the answer
+   authorized at generation time. Only its owner can read it, and later turns
+   re-evaluate current role/team permissions, but stored text is not
+   retroactively redacted when scope changes.
+5. **Per-user throttling is single-instance.** The existing Nest throttler
+   storage enforces 10 message requests/minute per user in process; a
+   multi-instance deployment would need shared throttle storage for a truly
+   distributed quota.
+6. **No retention policy beyond explicit delete.** Users can hard-delete their
+   own conversation with explicit confirmation; there is no automatic expiry,
+   bulk purge, soft delete, audit trail or admin retention control.
+7. **No new entity categories.** Only the existing Ask Operix V1 read
+   capabilities (Task queries and Admin/Super Admin Operations Snapshot) are
+   supported; Teams/Members directory, Submissions, Reports, KPI, Inventory,
+   Documents, Activity and named lookup remain unsupported pending product
+   design and authorized read contracts.
+8. **Provider data handling is a deployment prerequisite.** Authorized
+   questions, bounded recent history and retrieved facts are sent to the
+   configured Gemini service. Live provider connectivity and provider
+   data-handling approval were not verified by the mocked test suites.
+9. **Verification used disposable local databases.** All migration and
+   integration runs used throwaway PostgreSQL 18.1 databases on an isolated
+   local cluster; the shared Neon database and `.env.test.local` were never
+   contacted or modified.

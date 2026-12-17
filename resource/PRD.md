@@ -2979,9 +2979,20 @@ Selected Todo mutations use a PostgreSQL fixed-window rate limit keyed by an HMA
 
 Ask Operix provides stateless, read only operational questions using only the authenticated viewer's existing authorized Operix data. Gemini may classify a question into an allowlisted read plan and explain deterministic Operix results. Operix remains authoritative for data access, scope, filtering, metrics, identifiers, and references.
 
-V1 supports Task queries for every active role. It also supports current Operations Snapshot questions for Super Admin and Admin. Member and Team name resolution, Documents, Management Reports, Inventory, Todos, conversation history, retrieval augmented generation, and autonomous actions are outside V1.
+V1 supports Task queries for every active role. It also supports current Operations Snapshot questions for Super Admin and Admin. Member and Team name resolution, Documents, Management Reports, Inventory, Todos, retrieval augmented generation, and autonomous actions are outside V1.
 
-Ask Operix cannot execute SQL, access Prisma, create authoritative identifiers, call workflow mutations, widen authorization, or persist prompts, answers, conversations, or AI query history. Task reads use `TaskService.listTasks()`. Operations reads use `DashboardService.getOperationalSnapshot()`. The browser supplies only the question.
+Ask Operix cannot execute SQL, access Prisma, create authoritative identifiers, call workflow mutations, widen authorization, or persist prompts, answers, conversations, or AI query history. Task reads use `TaskService.listTasks()`. Operations reads use `DashboardService.getOperationalSnapshot()`. The browser supplies only the question. The stateless `POST /assistant/ask` contract described here remains backward compatible.
+
+## Open Ops Conversations (AI-OPS-B1)
+
+Open Ops adds owner-private persistent AI conversations on top of the same Ask Operix planner, authorized read and answer pipeline. It does not introduce a second AI architecture, autonomous tools or business-workflow mutations.
+
+- Active `SUPER_ADMIN`, `ADMIN` and `MEMBER` users can create, list, read, rename and delete only their own conversations and retrieve paginated message history. Ownership is derived from the authenticated session; another account's conversation returns a privacy-safe not-found response, including for a Super Admin.
+- Sending a message persists the user message and validated assistant response atomically as a consecutive pair only after the pipeline succeeds. Provider failure, timeout, rate limit, invalid output, AI-disabled state, account suspension or conversation removal stores nothing.
+- Multi-turn context is bounded server-side to the latest 12 messages or 6,000 characters of the same owner conversation and is treated as untrusted context, never authoritative data or instructions. New conversations start with no prior context; no cross-conversation or organization-wide AI chat search exists.
+- Authorized data capabilities remain those of Ask Operix V1: narrow/role-scoped Task queries for all active roles and Operations Snapshot for Super Admin and Admin. Role and Team changes are re-evaluated on every turn and never grant access to previously unauthorized data.
+- Open Ops is advisory and read-only. It cannot assign Tasks, review submissions, change membership, update inventory, create notifications/activity or change any business record. Conversation messages persist as the owner's own history and are removed when the owner deletes the conversation with explicit confirmation.
+- Existing `/assistant/ask` remains stateless and contract-compatible. Message sending is rate limited per authenticated user; provider timeout, retry and error contracts remain those of the shared AI stack.
 
 ## Bulk Assignment and Upward Review
 

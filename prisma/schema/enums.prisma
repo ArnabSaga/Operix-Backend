@@ -138,3 +138,14 @@ enum ChatPresenceVisibility {
   EVERYONE
   NOBODY
 }
+
+enum AssistantMessageRole {
+  USER
+  ASSISTANT
+}
+
+enum AssistantAnswerStatus {
+  ANSWERED
+  NEEDS_CLARIFICATION
+  UNSUPPORTED
+}

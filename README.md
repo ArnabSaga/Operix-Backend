@@ -247,6 +247,21 @@ Task attachments are shared Task reference files. Super Admins and Owner Admins 
 
 Todos are private PostgreSQL backed checklist items for active `SUPER_ADMIN` and `ADMIN` users only. They never create Activity, Notification, email, recurrence, or Task records.
 
+### AI Assistant and Open Ops
+
+| Method   | Route                                                   | Purpose                                                |
+| -------- | ------------------------------------------------------- | ------------------------------------------------------ |
+| `POST`   | `/assistant/ask`                                        | Stateless Ask Operix question (existing contract)      |
+| `POST`   | `/assistant/conversations`                              | Create an owner-private Open Ops conversation          |
+| `GET`    | `/assistant/conversations`                              | List own conversations with pagination                 |
+| `GET`    | `/assistant/conversations/:conversationId`              | Get one own conversation                               |
+| `PATCH`  | `/assistant/conversations/:conversationId`              | Rename one own conversation                            |
+| `DELETE` | `/assistant/conversations/:conversationId?confirm=true` | Delete one own conversation with explicit confirmation |
+| `GET`    | `/assistant/conversations/:conversationId/messages`     | Paginated chronological own conversation history       |
+| `POST`   | `/assistant/conversations/:conversationId/messages`     | Send a message and persist the validated answer pair   |
+
+Open Ops conversations are private to their authenticated owner. They reuse the existing `AiService` and Ask Operix planner/answer pipeline, remain advisory and read-only, and never mutate business records. See `resource/ai-ops-b1-handoff.md` and `resource/ai-ops-b1-contract.md`.
+
 ### Activity, Notifications, Performance, Dashboard
 
 | Method  | Route                                 | Purpose                                                      |
@@ -368,6 +383,7 @@ Frontend state update
 - **Account status enforcement** for inactive and suspended users.
 - **Scope policies** that prevent cross Team data leakage.
 - **Privacy safe not found behavior** for scoped resources.
+- **Owner-private AI conversation history** with server-derived ownership, bounded multi-turn context and advisory read-only AI answers.
 
 ### Analytics and Reporting
 
@@ -756,6 +772,7 @@ so an empty environment fails before any test runs.
 - Authorized Connect message search over PostgreSQL full-text
 - Durable Direct Message notifications through the existing Notification system
 - Advisory AI conversation summaries over authorized Connect history
+- Owner-private Open Ops AI conversations with paginated history and bounded multi-turn context
 
 ### Deferred
 
@@ -764,6 +781,7 @@ so an empty environment fails before any test runs.
 - Connect saved searches and search analytics
 - Channel, mention, email, push and digest notifications
 - Saved AI summaries, summary history, shared summary caching and output-language selection
+- AI conversation streaming, organization-wide chat search, retention policies and automatic business actions
 - CSV and PDF exports
 - Stored or scheduled exports
 - Management Report attachments
@@ -772,6 +790,31 @@ so an empty environment fails before any test runs.
 - Warehouse, procurement, valuation, batch, expiry, serial number, barcode
 - Automatic task assignment
 - Production deployment hardening
+
+---
+
+## Open Ops AI Conversations
+
+AI-OPS-B1 adds owner-private persistent conversations on the existing Ask Operix
+pipeline without changing `POST /api/v1/assistant/ask`.
+
+- All active roles can create, list, read, rename and delete only their own
+  conversations and retrieve paginated chronological message history.
+- Each message turn runs the existing planner → authorized read → answer
+  pipeline. Only a complete validated user/assistant pair is stored atomically;
+  provider failures, timeouts, invalid output and AI-disabled requests store
+  nothing.
+- Ownership is derived from the session. Cross-user access returns a
+  privacy-safe `404 ASSISTANT_CONVERSATION_NOT_FOUND`; role/team changes never
+  transfer ownership or widen later data reads.
+- Multi-turn context is bounded to the latest 12 messages / 6,000 characters,
+  nonce-fenced as untrusted context, and never crosses conversations. Supported
+  data stays limited to authorized Task queries and Admin/Super Admin Operations
+  Snapshot. Open Ops is advisory and read-only.
+- Send is throttled at 10 requests/minute per authenticated user through the
+  existing per-user throttler; delete requires `?confirm=true`.
+- Schema, migration, API contracts, security verification and frontend
+  integration notes are documented in `resource/ai-ops-b1-handoff.md`.
 
 ---
 

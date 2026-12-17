@@ -484,3 +484,44 @@ verification results and limitations.
 
 See `resource/connect-r1-handoff.md` for the defect reproduction, corrected
 behavior, verification results and residual limitations.
+
+## 21. AI-OPS-B1 Open Ops conversation contract (2026-12-18)
+
+- `POST /api/v1/assistant/ask` remains unchanged and stateless. Open Ops adds
+  `/api/v1/assistant/conversations` CRUD plus paginated
+  `/assistant/conversations/:conversationId/messages` history and
+  `POST .../messages` send on the existing `AssistantService` planner → authorized
+  read → answer pipeline. No second AI architecture was introduced.
+- Conversation and message storage is additive only:
+  `assistant_conversation` and `assistant_message` with public UUID identifiers,
+  owner-scoped reads/writes and database CHECK constraints. Delete requires
+  `?confirm=true` and cascades messages.
+- Ownership is always the authenticated session user; a foreign or deleted
+  conversation returns privacy-safe `404 ASSISTANT_CONVERSATION_NOT_FOUND` for
+  Super Admin, Admin and Member alike. Every turn re-evaluates current role/team
+  authorization; role/team changes do not transfer conversation ownership or
+  grant access to new data.
+- User and validated assistant messages are persisted atomically only after a
+  successful pipeline result; provider failure/timeout/rate limit/invalid output,
+  AI-disabled state, account suspension or conversation deletion stores nothing.
+  Sequence allocation is serialized on the conversation row in commit order.
+- Multi-turn context is bounded to the latest 12 messages / 6,000 characters of
+  the same conversation and passed as nonce-fenced untrusted data to planner and
+  answer prompts. Context never crosses conversations; `/assistant/ask` passes
+  no history.
+- Authorized data capabilities remain Ask Operix V1: Task queries through
+  `TaskService.listTasks` (narrow/role scope) for all active roles and Operations
+  Snapshot through `DashboardService.getAiOperationalSnapshot` for Admin/Super
+  Admin only. Open Ops is advisory and read-only; it writes no business records,
+  Notifications, Activity, real-time events or emails.
+- Send is limited to 10 requests/minute per authenticated user through
+  `OperixUserThrottlerGuard` with `@UserThrottled()`; shared AI timeout, retries
+  and error codes are unchanged. No new environment variables were added.
+- Verification: full unit **139 suites / 1,330 tests**; full integration on a
+  pristine disposable PostgreSQL 18.1 database **46 suites / 369 tests**; AI
+  regression integration **6 suites / 39 tests**; migration deploy 26/26;
+  typecheck, lint, format, Prisma validate, build and `git diff --check` pass.
+
+See `resource/ai-ops-b1-contract.md` for the API contract and
+`resource/ai-ops-b1-handoff.md` for the implementation, verification details,
+frontend integration notes and residual limitations.

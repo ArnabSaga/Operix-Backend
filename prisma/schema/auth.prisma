@@ -63,6 +63,8 @@ model User {
   chatDirectConversationsOne ChatConversation[] @relation("ChatDirectOneUser")
   chatDirectConversationsTwo ChatConversation[] @relation("ChatDirectTwoUser")
 
+  assistantConversations AssistantConversation[] @relation("AssistantConversationOwner")
+
   @@map("user")
 }
 
