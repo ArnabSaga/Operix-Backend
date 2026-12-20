@@ -51,6 +51,24 @@ describe('sanitizeActivityMetadata', () => {
       safe: 'value',
     });
   });
+
+  it('registers TASK_RELEASED with no permitted metadata fields', () => {
+    expect(
+      sanitizeActivityMetadata('TASK_RELEASED', {
+        taskId: 'internal-task-cuid',
+        responsibleUserId: 'internal-user-cuid',
+        reason: 'Free text release reason',
+      }),
+    ).toEqual({});
+  });
+
+  it('fails closed for an unregistered action', () => {
+    expect(
+      sanitizeActivityMetadata('TASK_NOT_REGISTERED', {
+        taskId: 'internal-task-cuid',
+      }),
+    ).toBeNull();
+  });
 });
 
 describe('writeActivity', () => {

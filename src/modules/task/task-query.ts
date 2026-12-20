@@ -4,20 +4,57 @@ import { TaskScope } from '../../../generated/prisma/enums.js';
 import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
 import type { ListTaskQueryDto } from './dto/list-task-query.dto.js';
 import { TaskSort } from './task.constant.js';
-import { buildTaskScopeWhere } from './policies/task-scope.policy.js';
+import {
+  buildTaskDiscoveryScopeWhere,
+  buildTaskReadScopeWhere,
+  buildTaskScopeWhere,
+  TASK_CLAIM_POOL_WHERE,
+} from './policies/task-scope.policy.js';
+import type { TaskReadVisibility } from './policies/task-scope.policy.js';
 
+/**
+ * Build the Task list predicate.
+ *
+ * `visibility` is an explicit authorization mode, not a DTO value. A
+ * `scope=GLOBAL` query alone therefore never grants organization-wide
+ * visibility: only `ORGANIZATION` does, and only for the GLOBAL branch.
+ * Defaulting to `NARROW` keeps every internal caller fail-closed.
+ *
+ * `claimable=true` under `ORGANIZATION` is a third, dedicated read mode: the
+ * Open Claim discovery pool (see `buildTaskDiscoveryScopeWhere`). It is never
+ * reachable from an internal caller, because those never pass `ORGANIZATION`.
+ */
 export function buildTaskListWhere(
   viewer: OperixViewer,
   query: ListTaskQueryDto,
   now: Date,
+  visibility: TaskReadVisibility = 'NARROW',
 ): Prisma.TaskWhereInput {
-  const scopeWhere = buildTaskScopeWhere(viewer);
+  const scopeWhere = resolveListScopeWhere(viewer, query, visibility);
   const filterConditions = buildTaskFilterConditions(query, now);
   const isScopeEmpty = Object.keys(scopeWhere).length === 0;
 
   return {
     AND: isScopeEmpty ? filterConditions : [scopeWhere, ...filterConditions],
   };
+}
+
+function resolveListScopeWhere(
+  viewer: OperixViewer,
+  query: ListTaskQueryDto,
+  visibility: TaskReadVisibility,
+): Prisma.TaskWhereInput {
+  if (visibility === 'NARROW') return buildTaskScopeWhere(viewer);
+
+  // The discovery pool always wins over the organization-wide GLOBAL branch:
+  // an opted-in `claimable` read must never fall back to a broader read scope.
+  if (query.claimable === true) return buildTaskDiscoveryScopeWhere(viewer);
+
+  if (query.scope === TaskScope.GLOBAL) {
+    return buildTaskReadScopeWhere(viewer, visibility);
+  }
+
+  return buildTaskScopeWhere(viewer);
 }
 
 export function getTaskOrderBy(
@@ -62,6 +99,13 @@ function buildTaskFilterConditions(
     conditions.push({
       priority: query.priority,
     });
+  }
+
+  // Discovery predicate for the Open Claim pool. It mirrors the claim mutation
+  // preconditions so the list can never advertise a Task that `claimTask` would
+  // reject. It is a read-only narrowing condition.
+  if (query.claimable === true) {
+    conditions.push(TASK_CLAIM_POOL_WHERE);
   }
 
   if (query.teamId) {

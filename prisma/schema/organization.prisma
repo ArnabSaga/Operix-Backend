@@ -15,6 +15,9 @@ model Team {
   managementReports ManagementReport[]
   inventoryItems InventoryItem[] @relation("TeamInventoryItems")
   registrationRequests RegistrationRequest[]
+  kpiObjectives KpiObjective[]
+  kpiTargets KpiTarget[]
+  chatChannels ChatChannel[] @relation("TeamChatChannels")
 
   @@index([adminId])
   @@map("team")

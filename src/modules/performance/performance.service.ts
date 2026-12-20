@@ -29,6 +29,8 @@ import type {
   PerformanceMetricContext,
   PerformanceTaskMetricSource,
   RevisionMetricSource,
+  TeamMemberPerformanceResponse,
+  TeamPerformanceIdentity,
   TeamPerformanceResponse,
 } from './performance.interface.js';
 import {
@@ -43,6 +45,10 @@ import {
 
 type SelectedPerformanceMember = Prisma.UserGetPayload<{
   select: typeof performanceMemberSelect;
+}>;
+
+type SelectedPerformanceTeam = Prisma.TeamGetPayload<{
+  select: typeof performanceTeamSelect;
 }>;
 
 @Injectable()
@@ -186,17 +192,7 @@ export class PerformanceService {
     this.assertTeamPerformanceRole(viewer);
 
     const now = new Date();
-    const team = await this.prisma.team.findFirst({
-      where: {
-        publicId: teamId,
-        AND: [buildPerformanceTeamScopeWhere(viewer)],
-      },
-      select: performanceTeamSelect,
-    });
-
-    if (!team) {
-      throw teamNotFound();
-    }
+    const team = await this.loadTeam(viewer, teamId);
 
     const [memberCount, activeMemberCount, tasks, revisions] =
       await Promise.all([
@@ -223,13 +219,7 @@ export class PerformanceService {
       ]);
 
     return {
-      team: {
-        id: team.publicId,
-        name: team.name,
-        adminId: team.admin.publicId,
-        memberCount,
-        activeMemberCount,
-      },
+      team: mapTeamIdentity(team, memberCount, activeMemberCount),
       performance: calculatePerformanceMetrics(tasks, revisions),
       workload: calculateWorkloadMetrics(tasks, now),
       metricContext: createMetricContext(now),
@@ -243,17 +233,7 @@ export class PerformanceService {
   ): Promise<TeamPerformanceResponse> {
     this.assertTeamPerformanceRole(viewer);
 
-    const team = await this.prisma.team.findFirst({
-      where: {
-        publicId: teamId,
-        AND: [buildPerformanceTeamScopeWhere(viewer)],
-      },
-      select: performanceTeamSelect,
-    });
-
-    if (!team) {
-      throw teamNotFound();
-    }
+    const team = await this.loadTeam(viewer, teamId);
 
     const [memberCount, activeMemberCount, tasks, revisions] =
       await Promise.all([
@@ -280,17 +260,82 @@ export class PerformanceService {
       ]);
 
     return {
-      team: {
-        id: team.publicId,
-        name: team.name,
-        adminId: team.admin.publicId,
-        memberCount,
-        activeMemberCount,
-      },
+      team: mapTeamIdentity(team, memberCount, activeMemberCount),
       performance: calculatePerformanceMetrics(tasks, revisions),
       workload: calculateWorkloadMetrics(tasks, now),
       metricContext: createMetricContext(now),
     };
+  }
+
+  /**
+   * Complete Team member performance (UI-KPI-T1).
+   *
+   * Reads the authorised Team's whole membership in one query and then batches
+   * tasks and revisions across every member id, so the population is complete
+   * without a per-member query. Ordering is deterministic and scope-bound; the
+   * caller may re-order for presentation, but the population itself is never a
+   * page sample.
+   */
+  async getTeamMembersPerformance(
+    viewer: OperixViewer,
+    teamId: string,
+  ): Promise<TeamMemberPerformanceResponse> {
+    this.assertTeamPerformanceRole(viewer);
+
+    const now = new Date();
+    const metricContext = createMetricContext(now);
+    const team = await this.loadTeam(viewer, teamId);
+
+    const members = await this.prisma.user.findMany({
+      where: {
+        role: UserRole.MEMBER,
+        teamMembership: {
+          teamId: team.id,
+        },
+      },
+      select: performanceMemberSelect,
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+
+    const memberIds = members.map((member) => member.id);
+
+    if (memberIds.length === 0) {
+      return { teamId: team.publicId, data: [], metricContext };
+    }
+
+    const [tasksByMemberId, revisionsByMemberId] = await Promise.all([
+      this.loadCurrentAssignmentTasksByMemberId(memberIds),
+      this.loadRevisionsByMemberId(memberIds),
+    ]);
+
+    return {
+      teamId: team.publicId,
+      data: members.map((member) =>
+        this.buildMemberSummary(
+          member,
+          tasksByMemberId.get(member.id) ?? [],
+          revisionsByMemberId.get(member.id) ?? [],
+          now,
+        ),
+      ),
+      metricContext,
+    };
+  }
+
+  private async loadTeam(viewer: OperixViewer, teamId: string) {
+    const team = await this.prisma.team.findFirst({
+      where: {
+        publicId: teamId,
+        AND: [buildPerformanceTeamScopeWhere(viewer)],
+      },
+      select: performanceTeamSelect,
+    });
+
+    if (!team) {
+      throw teamNotFound();
+    }
+
+    return team;
   }
 
   private async loadCurrentAssignmentTasksByMemberId(
@@ -437,6 +482,21 @@ function buildMemberListWhere(
 
   return {
     AND: filters,
+  };
+}
+
+function mapTeamIdentity(
+  team: SelectedPerformanceTeam,
+  memberCount: number,
+  activeMemberCount: number,
+): TeamPerformanceIdentity {
+  return {
+    id: team.publicId,
+    name: team.name,
+    adminId: team.admin.publicId,
+    adminName: team.admin.name,
+    memberCount,
+    activeMemberCount,
   };
 }
 

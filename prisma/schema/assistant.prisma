@@ -1,0 +1,34 @@
+model AssistantConversation {
+  id              String   @id @default(cuid())
+  publicId        String   @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  ownerId         String
+  title           String   @db.VarChar(80)
+  sequenceCounter Int      @default(0)
+  lastMessageAt   DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  owner    User               @relation("AssistantConversationOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  messages AssistantMessage[]
+
+  @@index([ownerId, updatedAt])
+  @@map("assistant_conversation")
+}
+
+model AssistantMessage {
+  id             String                 @id @default(cuid())
+  publicId       String                 @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  conversationId String
+  sequence       Int
+  role           AssistantMessageRole
+  content        String
+  answerStatus   AssistantAnswerStatus?
+  response       Json?
+  createdAt      DateTime               @default(now())
+
+  conversation AssistantConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, sequence])
+  @@index([conversationId, createdAt])
+  @@map("assistant_message")
+}

@@ -117,3 +117,35 @@ enum InventoryTransactionType {
   ASSIGN
   RETURN
 }
+
+enum ChatConversationType {
+  DIRECT
+  CHANNEL
+}
+
+enum ChatChannelVisibility {
+  ORGANIZATION
+  TEAM
+  PRIVATE
+}
+
+enum ChatParticipantRole {
+  ADMIN
+  MEMBER
+}
+
+enum ChatPresenceVisibility {
+  EVERYONE
+  NOBODY
+}
+
+enum AssistantMessageRole {
+  USER
+  ASSISTANT
+}
+
+enum AssistantAnswerStatus {
+  ANSWERED
+  NEEDS_CLARIFICATION
+  UNSUPPORTED
+}

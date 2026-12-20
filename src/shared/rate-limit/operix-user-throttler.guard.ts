@@ -11,9 +11,15 @@ import { OperixThrottlerGuard } from './operix-throttler.guard.js';
  * so this guard reuses the same error contract while changing only the key.
  *
  * It must run after `ViewerContextGuard` so that `operixViewer` is available.
+ * Routes carrying the user-throttled marker are intentionally *not* skipped
+ * here; the base guard skips them to avoid double-counting the address budget.
  */
 @Injectable()
 export class OperixUserThrottlerGuard extends OperixThrottlerGuard {
+  protected override shouldSkip(): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+
   protected override async getTracker(
     req: Record<string, unknown>,
   ): Promise<string> {

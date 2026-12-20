@@ -33,5 +33,5 @@ export const performanceTeamSelect = {
   publicId: true,
   name: true,
   adminId: true,
-  admin: { select: { publicId: true } },
+  admin: { select: { publicId: true, name: true } },
 } as const;

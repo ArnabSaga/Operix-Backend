@@ -32,6 +32,19 @@ export class DashboardController {
     return this.dashboardService.getWorkload(viewer, query);
   }
 
+  /**
+   * Previous-period executive counts (UI-FIDELITY-P2-C).
+   *
+   * No parameters: the seven-day window and the whole reconstruction are
+   * server-side, so a client cannot ask for a window it prefers. Scope is the
+   * viewer's normal task scope.
+   */
+  @Get('kpi-comparison')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
+  getKpiComparison(@CurrentViewer() viewer: OperixViewer) {
+    return this.dashboardService.getKpiComparison(viewer);
+  }
+
   @Get('trends')
   @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
   getTrends(
@@ -39,5 +52,18 @@ export class DashboardController {
     @Query() query: DashboardTrendQueryDto,
   ) {
     return this.dashboardService.getTrends(viewer, query);
+  }
+
+  /**
+   * Top Contributors leaderboard (UI-D05-C3-B1).
+   *
+   * No query parameters: the reporting window, the ranking policy and the
+   * candidate population are all server-derived. Nothing about scope can be
+   * supplied by the client, so a caller cannot widen their own visibility.
+   */
+  @Get('top-contributors')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
+  getTopContributors(@CurrentViewer() viewer: OperixViewer) {
+    return this.dashboardService.getTopContributors(viewer);
   }
 }

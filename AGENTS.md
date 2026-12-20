@@ -6,18 +6,20 @@ This file is the mandatory entry point for any AI coding agent or developer work
 
 ## 1. Read Order
 
-Before making architectural or implementation decisions, read in this exact order:
+Before making architectural or implementation decisions, read in this exact order.
+Every path below is tracked by Git, so a fresh clone can follow this list.
 
 1. `resource/PRD.md`
-2. `context/project-overview.md`
-3. `context/architecture.md`
-4. `context/ui-tokens.md`
-5. `context/ui-rules.md`
-6. `context/ui-registry.md`
-7. `context/code-standards.md`
-8. `context/library-docs.md`
-9. `context/build-plan.md`
-10. `context/progress-tracker.md`
+2. `README.md`
+3. `resource/stage-a-handoff.md`
+4. `resource/stage-a-risk-signoff.md`
+5. `resource/excel/*.md` only when working on import or migration behavior
+
+Optional local notes: an operator may also keep a `context/` notebook
+(`project-overview`, `architecture`, UI tokens/rules/registry, code standards,
+library docs, build plan, progress tracker). `context/` is deliberately Git-ignored
+and is **not** required to work in this repository; when it exists locally, read it
+before step 1. Nothing critical may live only there.
 
 Do not begin implementation from memory when the repository already documents the decision.
 
@@ -27,12 +29,14 @@ Priority order when instructions conflict:
 
 1. Current explicit user/client instruction
 2. `resource/PRD.md`
-3. `context/architecture.md`
-4. Relevant context file
+3. `resource/stage-a-handoff.md`
+4. `README.md` and other tracked `resource/*.md`
 5. Existing implementation
 6. Library defaults
 
-Never silently replace an unresolved product rule with a convenient engineering assumption.
+A local `context/` note is advisory context only and never outranks a tracked
+decision record. Never silently replace an unresolved product rule with a
+convenient engineering assumption.
 
 ## 3. Canonical Product Identity
 
@@ -235,11 +239,18 @@ Rules:
 
 After every meaningful feature:
 
-- update `context/progress-tracker.md`;
-- update `context/ui-registry.md` when reusable UI changes;
-- update `context/library-docs.md` when dependencies change;
-- update `context/architecture.md` when architecture decisions become canonical;
-- update `resource/PRD.md` only for genuine product requirement changes.
+- update `resource/stage-a-handoff.md` when an architecture, authorization or
+  verification decision becomes canonical;
+- update `resource/stage-a-risk-signoff.md` when a residual risk is added, changed
+  or closed;
+- update `resource/PRD.md` only for genuine product requirement changes;
+- update `README.md` when setup, scripts or deployment steps change;
+- update `resource/stage-a-handoff.md` or `README.md`, never a local-only file, for
+  anything a future contributor must know.
+
+When an operator keeps a local `context/` notebook, keep it in step as well:
+progress tracker, UI registry, library docs and architecture notes. It is optional,
+Git-ignored and must never be the only place a required decision is recorded.
 
 ## 14. Verification
 

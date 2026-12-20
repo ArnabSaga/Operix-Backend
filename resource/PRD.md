@@ -746,6 +746,33 @@ fill, restoring the exact values that existed before it. A failed AI request mus
 leave the form untouched, and a superseded request must never overwrite a newer
 result.
 
+### 20.1.2 AI Conversation Summaries (CONNECT-AI1)
+
+An authenticated user may request an on-demand, advisory summary of a Connect
+conversation they can already read. Direct Messages are available only to their
+participants; channels require current channel participation and, for a TEAM
+channel, live Team eligibility. Super Admin never gains implicit access to an
+unrelated private conversation.
+
+Supported ranges are the latest 50 messages, the viewer's unread window, the
+current UTC day, and a validated custom UTC instant range. Input is bounded to
+200 messages and 20,000 characters; when the requested scope exceeds a bound,
+the most recent messages are used and the response discloses the truncation.
+Unread selection follows the existing Connect unread contract and excludes the
+viewer's own messages.
+
+The result is decision support only. It distinguishes confirmed decisions from
+proposals and reports only owners and deadlines stated in the conversation. An
+action item is not an Operix Task. Summaries are never persisted, and the
+feature creates no Task, Notification, Activity, message, summary history or
+real-time event. Message content is untrusted data, never instructions.
+
+The feature runs only when `AI_ENABLED` is true, uses the existing Gemini
+provider and timeout configuration, and is limited to five requests per user per
+hour plus a short per-conversation cooldown. Saved summaries, summary history,
+shared caching, output-language selection, email/push delivery and a distributed
+quota remain deferred.
+
 ## 20.2 Task V2 Ownership and Recurrence
 
 ```text
@@ -757,7 +784,9 @@ Recurrence = optional WEEKLY or MONTHLY DIRECT series
 Reminder = one persisted reminder per recurring occurrence
 ```
 
-Admin creation remains limited to the Admin's current Team; Super Admin may create for any Team. Responsibility may cross Teams. Global Task visibility does not grant mutation, artifact, submission, review, Dashboard, report, Activity, or Inventory access. Recurrence uses stable business-local anchors and creates independent historical Task occurrences. Overdue remains derived and never becomes a persisted Task status.
+Admin creation remains limited to the Admin's current Team; Super Admin may create for any Team. Responsibility never crosses Teams for a Task that belongs to a Team: any Task with a Team must be held by an ACTIVE Member who currently belongs to that Team, whoever creates or reassigns it, and a Super Admin may choose any Team but cannot bypass that membership boundary. Responsibility for a Task without a Team follows the Teamless rule: DIRECT completion may use any eligible ACTIVE user, while REVIEW_REQUIRED still requires an ACTIVE Member. Existing cross-Team assignments that were already recorded, including imported historical Records, are preserved as history and are never rewritten; every new assignment or reassignment must satisfy the current Team membership rule. Global Task visibility does not grant mutation, artifact, submission, review, Dashboard, report, Activity, or Inventory access. Recurrence uses stable business-local anchors and creates independent historical Task occurrences. Overdue remains derived and never becomes a persisted Task status.
+
+Administrative mutation authority over a Task follows the current Team administration relationship, never a historical creator relationship. For a Task that belongs to a Team, definition editing, reassignment, self-claim configuration, attachment mutation, and recurrence management are authorized for the Admin who currently administers that Team. The immutable Owner remains attribution only: it never grants continued administrative authority after a Team is handed over, and a newly appointed Team Admin gains authority over eligible existing Team Tasks immediately. A Super Admin retains organization wide authority, and a Team without an eligible active Admin remains manageable only through Super Admin intervention. A Task without a Team keeps its existing rules. Authorization never rewrites Task ownership, the responsible user, assignment history, or the historical Team attribution.
 
 ## 20.3 Team and Global Task Classification
 
@@ -778,9 +807,9 @@ A one time GLOBAL Task may remain unassigned. A recurring GLOBAL Task requires a
 
 Only the current Responsible User may start a Task. A DIRECT Task in `IN_PROGRESS` with a current active assignment may be completed by the current Responsible User, by a Super Admin through organization wide administrative override, or by the current Team Admin for a TEAM Task. Team Admin override does not apply to GLOBAL Tasks. Administrative completion records the actual actor but does not transfer or modify Task responsibility.
 
-GLOBAL Task attachments are readable by active authenticated users. Task attachments are shared working files that authorized actors (the immutable Task Owner, a Super Admin, or the current Responsible Member) may add or remove while a Task is `PENDING`, valid unstarted `ASSIGNED`, or `IN_PROGRESS`. Members may delete only their own uploads. For REVIEW_REQUIRED Tasks, TaskAttachment mutation locks when work is submitted and remains locked through review/revision states; for DIRECT Tasks, mutation locks when the Task reaches a terminal state. SubmissionAttachment remains the formal deliverable for REVIEW_REQUIRED work. After a GLOBAL distribution is sent, Owner Admin and Super Admin mutation is locked, while the current Responsible Member may still manage their own uploads while the lifecycle remains editable. TEAM and submission artifact authorization remain unchanged.
+GLOBAL Task attachments are readable by active authenticated users. Task attachments are shared working files that authorized actors (the current Team Admin for a Task with a Team, the immutable Task Owner for a Task without a Team, a Super Admin, or the current Responsible Member) may add or remove while a Task is `PENDING`, valid unstarted `ASSIGNED`, or `IN_PROGRESS`. Members may delete only their own uploads. For REVIEW_REQUIRED Tasks, TaskAttachment mutation locks when work is submitted and remains locked through review/revision states; for DIRECT Tasks, mutation locks when the Task reaches a terminal state. SubmissionAttachment remains the formal deliverable for REVIEW_REQUIRED work. After a GLOBAL distribution is sent, Owner Admin and Super Admin mutation is locked, while the current Responsible Member may still manage their own uploads while the lifecycle remains editable. TEAM and submission artifact authorization remain unchanged.
 
-GLOBAL one time Tasks without a Responsible User are automatically open for Member self claim. GLOBAL one time Tasks with a Responsible User have self claim disabled, and GLOBAL recurring Tasks require an explicit Responsible User and cannot use self claim. TEAM one time unassigned Tasks keep the existing opt in self claim behavior, while TEAM assigned or recurring Tasks keep self claim disabled. GLOBAL visibility and distribution make open work discoverable but do not grant mutation authority; after claim, only the winning Member becomes Responsible. A successful claim creates the normal responsibility and Task history, moves the Task from PENDING to ASSIGNED, and notifies only the claimant and Owner.
+GLOBAL one time Tasks without a Responsible User are automatically open for Member self claim. GLOBAL one time Tasks with a Responsible User have self claim disabled, and GLOBAL recurring Tasks require an explicit Responsible User and cannot use self claim. TEAM one time unassigned Tasks keep the existing opt in self claim behavior, while TEAM assigned or recurring Tasks keep self claim disabled. A Member may claim a TEAM Task only while belonging to that Task's Team; a claim from outside the Team is refused without disclosing Team structure or Task details. GLOBAL visibility and distribution make open work discoverable but do not grant mutation authority; after claim, only the winning Member becomes Responsible. A successful claim creates the normal responsibility and Task history, moves the Task from PENDING to ASSIGNED, and notifies only the claimant and Owner.
 
 ---
 
@@ -851,6 +880,8 @@ Files are stored through authenticated Cloudinary storage and downloaded through
 # 23. Task Review
 
 After submission, the Admin reviews the work.
+
+Review authority follows the current Team administration relationship. For a Task that belongs to a Team, the Admin who currently administers that Team reviews it; a stored reviewer identity is historical attribution only and never keeps review authority after the Team is handed over. A newly appointed Team Admin gains review authority over pending Team work immediately. For a Task without a Team, the explicitly named reviewer reviews it. Approval and revision requests never rewrite Task ownership, the named reviewer, or any completed review record.
 
 Initial review actions:
 
@@ -1062,6 +1093,15 @@ Completed task count alone must not define performance.
 # 29. Performance Formula
 
 The final performance calculation is a **client decision**.
+
+## Operational KPI workspace V1
+
+Super Admins define organization or Team objectives linked to existing Tasks
+and configure monthly completion-count and on-time completion targets. Admins
+can read the objectives and targets of Teams they currently administer. Members
+retain self Performance only. The workspace tracks operational work, not
+financial metrics or a composite personnel score. See [the KPI workspace
+contract](kpi-workspace-v1.md) for definitions and empty-data behavior.
 
 Illustrative metrics may include:
 
@@ -1540,6 +1580,37 @@ Task review, Management Report review, and Submission review reuse the same
 mechanism instead of inventing their own.
 
 Resolution never deletes notification history.
+
+## 39.2 Connect Direct Message Notifications (CONNECT-N1)
+
+A successfully persisted one-to-one Direct Message creates one in-app
+notification for the receiving participant only, in the same database
+transaction as the message. The notification references the conversation by its
+public UUID, names the sender through their authorized display identity, and
+does not copy the message body.
+
+Deliberately excluded from V1: channel message notifications, @mentions, email,
+push, digests and notification preferences. These remain separate decisions.
+
+Connect unread messages and global unread notifications are different counters
+and are never summed or synchronized silently. A notification remains unread
+until the receiver marks it read, even if the conversation was read.
+
+## 39.3 Connect Team-Channel Ownership (CONNECT-R1)
+
+A TEAM channel is always owned by a user who currently belongs to its Team, so a
+successful creation never produces a channel nobody can manage. An Admin creates
+a TEAM channel as its owner for a Team they administer. A Super Admin may create
+a TEAM channel for any Team, but the Team's current administrator becomes the
+operational owner: the Super Admin is not made a participant and gains no
+message access. Creation is refused when the Team has no active administrator.
+
+Team transfer and Team Admin reassignment immediately change who may read a TEAM
+channel, because read access requires current Team eligibility. They do not
+silently transfer channel ownership. Recovering an orphaned TEAM channel is a
+separate permission that is not yet approved; until it exists, such a channel
+fails closed and needs an explicit product decision. No schema or migration
+change was required.
 
 ---
 
@@ -2908,9 +2979,20 @@ Selected Todo mutations use a PostgreSQL fixed-window rate limit keyed by an HMA
 
 Ask Operix provides stateless, read only operational questions using only the authenticated viewer's existing authorized Operix data. Gemini may classify a question into an allowlisted read plan and explain deterministic Operix results. Operix remains authoritative for data access, scope, filtering, metrics, identifiers, and references.
 
-V1 supports Task queries for every active role. It also supports current Operations Snapshot questions for Super Admin and Admin. Member and Team name resolution, Documents, Management Reports, Inventory, Todos, conversation history, retrieval augmented generation, and autonomous actions are outside V1.
+V1 supports Task queries for every active role. It also supports current Operations Snapshot questions for Super Admin and Admin. Member and Team name resolution, Documents, Management Reports, Inventory, Todos, retrieval augmented generation, and autonomous actions are outside V1.
 
-Ask Operix cannot execute SQL, access Prisma, create authoritative identifiers, call workflow mutations, widen authorization, or persist prompts, answers, conversations, or AI query history. Task reads use `TaskService.listTasks()`. Operations reads use `DashboardService.getOperationalSnapshot()`. The browser supplies only the question.
+Ask Operix cannot execute SQL, access Prisma, create authoritative identifiers, call workflow mutations, widen authorization, or persist prompts, answers, conversations, or AI query history. Task reads use `TaskService.listTasks()`. Operations reads use `DashboardService.getOperationalSnapshot()`. The browser supplies only the question. The stateless `POST /assistant/ask` contract described here remains backward compatible.
+
+## Open Ops Conversations (AI-OPS-B1)
+
+Open Ops adds owner-private persistent AI conversations on top of the same Ask Operix planner, authorized read and answer pipeline. It does not introduce a second AI architecture, autonomous tools or business-workflow mutations.
+
+- Active `SUPER_ADMIN`, `ADMIN` and `MEMBER` users can create, list, read, rename and delete only their own conversations and retrieve paginated message history. Ownership is derived from the authenticated session; another account's conversation returns a privacy-safe not-found response, including for a Super Admin.
+- Sending a message persists the user message and validated assistant response atomically as a consecutive pair only after the pipeline succeeds. Provider failure, timeout, rate limit, invalid output, AI-disabled state, account suspension or conversation removal stores nothing.
+- Multi-turn context is bounded server-side to the latest 12 messages or 6,000 characters of the same owner conversation and is treated as untrusted context, never authoritative data or instructions. New conversations start with no prior context; no cross-conversation or organization-wide AI chat search exists.
+- Authorized data capabilities remain those of Ask Operix V1: narrow/role-scoped Task queries for all active roles and Operations Snapshot for Super Admin and Admin. Role and Team changes are re-evaluated on every turn and never grant access to previously unauthorized data.
+- Open Ops is advisory and read-only. It cannot assign Tasks, review submissions, change membership, update inventory, create notifications/activity or change any business record. Conversation messages persist as the owner's own history and are removed when the owner deletes the conversation with explicit confirmation.
+- Existing `/assistant/ask` remains stateless and contract-compatible. Message sending is rate limited per authenticated user; provider timeout, retry and error contracts remain those of the shared AI stack.
 
 ## Bulk Assignment and Upward Review
 

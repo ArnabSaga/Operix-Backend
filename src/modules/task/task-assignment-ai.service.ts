@@ -60,6 +60,7 @@ export class TaskAssignmentAiService {
     const asOf = new Date();
     const allCandidates = await this.loadCandidates(
       viewer,
+      task.teamId,
       task.category?.id ?? null,
       new Set(
         task.assignments.map((assignment) => assignment.responsibleUserId),
@@ -246,6 +247,7 @@ export class TaskAssignmentAiService {
 
   private async loadCandidates(
     viewer: OperixViewer,
+    teamId: string | null,
     categoryId: string | null,
     excludedResponsibleIds: ReadonlySet<string>,
     asOf: Date,
@@ -255,6 +257,11 @@ export class TaskAssignmentAiService {
         AND: [
           buildMemberScopeWhere(viewer),
           { status: UserStatus.ACTIVE },
+          // A Team bound Task only accepts a current Member of that Team, the
+          // same fundamental eligibility manual assignment enforces in
+          // `TaskService.resolveResponsibleUser`. Teamless Tasks keep the
+          // approved recommendation pool.
+          ...(teamId !== null ? [{ teamMembership: { teamId } }] : []),
           ...(excludedResponsibleIds.size > 0
             ? [{ id: { notIn: [...excludedResponsibleIds] } }]
             : []),

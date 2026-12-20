@@ -9,6 +9,7 @@ import {
   IMPORT_DISPOSITION,
   IMPORT_PROFILE_ID,
   IMPORT_ROW_ISSUE_CODE,
+  IMPORT_SEVERITY,
   IMPORT_TYPE,
 } from '../import.constant.js';
 import { buildIssue } from '../import-diagnostics.js';
@@ -574,6 +575,7 @@ async function resolveHistoricalReferences(
       select: {
         id: true,
         employeeId: true,
+        teamMembership: { select: { teamId: true } },
       },
     }),
     context.prisma.user.findMany({
@@ -670,6 +672,23 @@ function evaluateHistoricalTask(
     };
   }
 
+  const crossTeamWarnings =
+    member.teamMembership?.teamId === databaseTeamId
+      ? []
+      : [
+          buildIssue({
+            severity: IMPORT_SEVERITY.WARNING,
+            sheet: SHEET_NAME,
+            row: candidate.row,
+            field: 'teamId',
+            sourceValue: candidate.teamId,
+            normalizedValue: candidate.teamId,
+            code: IMPORT_ROW_ISSUE_CODE.HISTORICAL_TEAM_MEMBERSHIP_CONFLICT,
+            message:
+              'Source Team is not the assignee current Team. The Task keeps the source Team; execution requires explicit acknowledgement.',
+          }),
+        ];
+
   const canonical: HistoricalTaskCanonical = {
     sourceRow: candidate.row,
     referenceCode: candidate.referenceCode,
@@ -701,7 +720,7 @@ function evaluateHistoricalTask(
       disposition: IMPORT_DISPOSITION.CANDIDATE,
       canonical,
       resolved: resolvedIds,
-      issues: [],
+      issues: crossTeamWarnings,
     };
   }
 
@@ -712,7 +731,7 @@ function evaluateHistoricalTask(
       canonical,
       resolved: resolvedIds,
       baseline: existing,
-      issues: [],
+      issues: crossTeamWarnings,
     };
   }
 
@@ -729,6 +748,7 @@ function evaluateHistoricalTask(
         candidate.referenceCode,
         IMPORT_ROW_ISSUE_CODE.IMPORT_CONFLICT,
       ),
+      ...crossTeamWarnings,
     ],
   };
 }

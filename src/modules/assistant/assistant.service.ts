@@ -31,6 +31,7 @@ import {
 } from './assistant.constant.js';
 import type {
   AskOperixAnswerDraft,
+  AskOperixConversationTurn,
   AskOperixPlan,
   AskOperixResponse,
   AskOperixTaskReference,
@@ -69,13 +70,26 @@ export class AssistantService {
     viewer: OperixViewer,
     question: string,
   ): Promise<AskOperixResponse> {
+    return this.askWithHistory(viewer, question, []);
+  }
+
+  /**
+   * Same planner → authorized read → answer pipeline as `ask`, with an
+   * optional bounded prior-conversation window supplied as untrusted context.
+   * The response contract is identical; `/assistant/ask` passes no history.
+   */
+  async askWithHistory(
+    viewer: OperixViewer,
+    question: string,
+    history: readonly AskOperixConversationTurn[],
+  ): Promise<AskOperixResponse> {
     this.aiService.assertEnabled();
     const startedAt = Date.now();
     const deadline = startedAt + this.aiService.getTimeoutMs();
     const signal = AbortSignal.timeout(this.aiService.getTimeoutMs());
     const planner = await this.generateValidated(
       ASK_OPERIX_PLANNER_SYSTEM_INSTRUCTION,
-      buildAskOperixPlannerPrompt(viewer.role, question),
+      buildAskOperixPlannerPrompt(viewer.role, question, history),
       ASK_OPERIX_PLAN_JSON_SCHEMA,
       parseAskOperixPlan,
       signal,
@@ -127,6 +141,7 @@ export class AssistantService {
         signal,
         deadline,
         startedAt,
+        history,
       );
     }
     return this.answerOperations(
@@ -138,6 +153,7 @@ export class AssistantService {
       signal,
       deadline,
       startedAt,
+      history,
     );
   }
 
@@ -148,6 +164,7 @@ export class AssistantService {
     signal: AbortSignal,
     deadline: number,
     startedAt: number,
+    history: readonly AskOperixConversationTurn[],
   ): Promise<AskOperixResponse> {
     const plan = planner.value as Extract<
       AskOperixPlan,
@@ -195,6 +212,7 @@ export class AssistantService {
           tasks: context.facts,
           resultLimit: plan.taskQuery.limit,
         },
+        history,
       }),
       ASK_OPERIX_ANSWER_JSON_SCHEMA,
       (raw) => parseAskOperixAnswer(raw, allowedRefs),
@@ -238,6 +256,7 @@ export class AssistantService {
     signal: AbortSignal,
     deadline: number,
     startedAt: number,
+    history: readonly AskOperixConversationTurn[],
   ): Promise<AskOperixResponse> {
     const snapshot = await this.dashboardService.getAiOperationalSnapshot(
       viewer,
@@ -252,6 +271,7 @@ export class AssistantService {
       buildAskOperixAnswerPrompt({
         question,
         facts: { intent: planner.value.intent, snapshot: built.context },
+        history,
       }),
       ASK_OPERIX_ANSWER_JSON_SCHEMA,
       (raw) => parseAskOperixAnswer(raw, new Set()),

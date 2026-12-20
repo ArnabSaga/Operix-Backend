@@ -2,6 +2,7 @@ import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { UserRole } from '../../../generated/prisma/enums.js';
 import { PrismaService } from '../../database/prisma.service.js';
+import { writeActivity } from '../../shared/activity/activity-write.js';
 import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
 import { runSerializableTransaction } from '../../shared/database/serializable-transaction.js';
 import type { PrismaTransactionClient } from '../../shared/database/transaction-client.type.js';
@@ -169,6 +170,7 @@ export class ImportService {
   async importHistoricalTasks(
     viewer: OperixViewer,
     file: Express.Multer.File | undefined,
+    options: { acknowledgeCrossTeamHistory?: boolean } = {},
   ): Promise<HistoricalTaskImportResponse> {
     this.assertSuperAdmin(viewer);
 
@@ -229,9 +231,36 @@ export class ImportService {
       ReturnType<ImportService['executeHistoricalTaskCandidates']>
     >;
 
+    const crossTeamCandidateRows = candidateRows.filter((row) =>
+      row.issues.some(
+        (issue) =>
+          issue.code ===
+          IMPORT_ROW_ISSUE_CODE.HISTORICAL_TEAM_MEMBERSHIP_CONFLICT,
+      ),
+    );
+    const crossTeamAcknowledged = options.acknowledgeCrossTeamHistory === true;
+
+    if (crossTeamCandidateRows.length > 0 && !crossTeamAcknowledged) {
+      throw new AppException(
+        HttpStatus.CONFLICT,
+        IMPORT_ERROR_CODE.IMPORT_EXECUTION_BLOCKED,
+        'Historical Task import contains cross-Team assignments that require explicit acknowledgement.',
+        {
+          code: IMPORT_ROW_ISSUE_CODE.HISTORICAL_TEAM_MEMBERSHIP_CONFLICT,
+          rowCount: crossTeamCandidateRows.length,
+          sourceRows: crossTeamCandidateRows
+            .map((row) => row.sourceRow)
+            .filter((row): row is number => typeof row === 'number')
+            .slice(0, 20),
+        },
+      );
+    }
+
     try {
       execution = await runSerializableTransaction(this.prisma, async (tx) =>
-        this.executeHistoricalTaskCandidates(tx, viewer, candidateRows),
+        this.executeHistoricalTaskCandidates(tx, viewer, candidateRows, {
+          crossTeamAcknowledged,
+        }),
       );
     } catch (error) {
       if (isUniqueReferenceConflict(error)) {
@@ -344,17 +373,24 @@ export class ImportService {
     tx: PrismaTransactionClient,
     viewer: OperixViewer,
     rows: HistoricalTaskAnalyzedRow[],
+    options: { crossTeamAcknowledged: boolean },
   ): Promise<{
     importedRows: number;
     concurrentAlreadyPresentRows: number;
     tasksCreated: number;
     assignmentsCreated: number;
     historyRowsCreated: number;
+    crossTeamRows: number;
   }> {
     const canonicalRows = rows
       .map((row) => row.canonical)
       .filter(isHistoricalTaskCanonical);
-    await this.assertHistoricalReferencesStillValid(tx, canonicalRows);
+    const crossTeamReferenceCodes =
+      await this.assertHistoricalReferencesStillValid(
+        tx,
+        canonicalRows,
+        options,
+      );
 
     const existing = await this.findHistoricalTasksByReference(
       tx,
@@ -407,6 +443,7 @@ export class ImportService {
         tasksCreated: 0,
         assignmentsCreated: 0,
         historyRowsCreated: 0,
+        crossTeamRows: 0,
       };
     }
 
@@ -493,18 +530,21 @@ export class ImportService {
       );
     }
 
-    await tx.activityLog.create({
-      data: {
-        actorId: viewer.userId,
-        action: 'HISTORICAL_TASKS_IMPORTED',
-        entityType: 'IMPORT',
-        entityId: null,
-        metadata: {
-          mappingProfile: IMPORT_PROFILE_ID.HISTORICAL_TASK_LEGACY_V1,
-          sourceRows: rowsToCreate.length,
-          importedRows: rowsToCreate.length,
-          alreadyPresentRows: concurrentAlreadyPresentRows,
-        },
+    const crossTeamRows = rowsToCreate.filter((row) =>
+      crossTeamReferenceCodes.has(row.referenceCode),
+    ).length;
+
+    await writeActivity(tx, {
+      actorId: viewer.userId,
+      action: 'HISTORICAL_TASKS_IMPORTED',
+      entityType: 'IMPORT',
+      entityId: null,
+      metadata: {
+        mappingProfile: IMPORT_PROFILE_ID.HISTORICAL_TASK_LEGACY_V1,
+        sourceRows: rowsToCreate.length,
+        importedRows: rowsToCreate.length,
+        alreadyPresentRows: concurrentAlreadyPresentRows,
+        crossTeamRows,
       },
     });
 
@@ -514,6 +554,7 @@ export class ImportService {
       tasksCreated: createdTasks.length,
       assignmentsCreated: assignmentResult.count,
       historyRowsCreated: historyResult.count,
+      crossTeamRows,
     };
   }
 
@@ -741,9 +782,11 @@ export class ImportService {
   private async assertHistoricalReferencesStillValid(
     tx: Pick<PrismaTransactionClient, 'team' | 'user'>,
     rows: HistoricalTaskCanonical[],
-  ): Promise<void> {
+    options: { crossTeamAcknowledged: boolean },
+  ): Promise<Set<string>> {
+    const crossTeamReferenceCodes = new Set<string>();
     if (rows.length === 0) {
-      return;
+      return crossTeamReferenceCodes;
     }
 
     const teamIds = unique(rows.map((row) => row.teamId));
@@ -771,6 +814,7 @@ export class ImportService {
         select: {
           id: true,
           role: true,
+          teamMembership: { select: { teamId: true } },
         },
       }),
       tx.user.findMany({
@@ -810,6 +854,18 @@ export class ImportService {
         );
       }
 
+      if (assignee.teamMembership?.teamId !== row.teamId) {
+        if (!options.crossTeamAcknowledged) {
+          throw this.importExecutionReferenceChanged(
+            row,
+            'teamId',
+            row.referenceCode,
+            'Historical assignee Team membership changed during execution and the cross-Team exception was not acknowledged.',
+          );
+        }
+        crossTeamReferenceCodes.add(row.referenceCode);
+      }
+
       if (!existingActorIds.has(row.createdById)) {
         throw this.importExecutionReferenceChanged(
           row,
@@ -828,6 +884,8 @@ export class ImportService {
         );
       }
     }
+
+    return crossTeamReferenceCodes;
   }
 
   private async findHistoricalTasksByReference(

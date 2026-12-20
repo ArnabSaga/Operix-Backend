@@ -51,6 +51,19 @@ model User {
   registrationRequest RegistrationRequest? @relation("ApprovedRegistrationUser", fields: [registrationRequestId], references: [id], onDelete: SetNull)
   reviewedRegistrationRequests RegistrationRequest[] @relation("RegistrationReviewer")
   todos TodoItem[]
+  kpiObjectives KpiObjective[] @relation("KpiObjectiveCreator")
+  kpiTargets    KpiTarget[]    @relation("KpiTargetEditor")
+
+  chatChannelsOwned          ChatChannel[]      @relation("ChatChannelOwner")
+  chatMessagesAuthored       ChatMessage[]      @relation("ChatMessageAuthor")
+  chatParticipations         ChatParticipant[]  @relation("ChatParticipantUser")
+  chatReactions              ChatReaction[]     @relation("ChatReactionUser")
+  chatReadPositions          ChatReadPosition[] @relation("ChatReadPositionUser")
+  chatPresence               ChatPresence?      @relation("ChatPresenceUser")
+  chatDirectConversationsOne ChatConversation[] @relation("ChatDirectOneUser")
+  chatDirectConversationsTwo ChatConversation[] @relation("ChatDirectTwoUser")
+
+  assistantConversations AssistantConversation[] @relation("AssistantConversationOwner")
 
   @@map("user")
 }

@@ -76,9 +76,15 @@ interface SubmissionOverrides {
   version?: number;
   status?: TaskStatus;
   submissionText?: string | null;
+  teamId?: string | null;
+  teamAdminId?: string | null;
 }
 
 function createSubmission(overrides: SubmissionOverrides = {}) {
+  const teamless =
+    overrides.teamId === null ||
+    (overrides.teamId === undefined && overrides.teamAdminId === null);
+
   return {
     id: 'submission-internal-a',
     publicId: 'submission-public-a',
@@ -100,12 +106,15 @@ function createSubmission(overrides: SubmissionOverrides = {}) {
       status: overrides.status ?? TaskStatus.SUBMITTED,
       dueAt: new Date('2026-08-25T10:00:00.000Z'),
       completionMode: TaskCompletionMode.REVIEW_REQUIRED,
+      teamId: teamless ? null : (overrides.teamId ?? 'team-internal-a'),
       reviewerUserId: 'admin-a',
-      team: {
-        adminId: 'admin-a',
-        publicId: 'team-public-a',
-        name: 'Quality Team',
-      },
+      team: teamless
+        ? null
+        : {
+            adminId: overrides.teamAdminId ?? 'admin-a',
+            publicId: 'team-public-a',
+            name: 'Quality Team',
+          },
     },
   };
 }
@@ -510,6 +519,44 @@ describe('SubmissionAiService', () => {
 
     expect(aiService.assertEnabled).not.toHaveBeenCalled();
     expect(aiService.generate).not.toHaveBeenCalled();
+  });
+
+  it('refuses the former Team Admin before provider work', async () => {
+    const prisma = createPrisma({
+      submission: createSubmission({ teamAdminId: 'admin-b' }),
+    });
+    const aiService = createAiService();
+
+    await expectRejects(
+      createService(prisma, aiService).analyze(
+        createViewer(),
+        'submission-public-a',
+      ),
+      { status: HttpStatus.NOT_FOUND, code: 'SUBMISSION_NOT_FOUND' },
+    );
+
+    expect(aiService.assertEnabled).not.toHaveBeenCalled();
+    expect(aiService.generate).not.toHaveBeenCalled();
+  });
+
+  it('allows the newly appointed Team Admin to request an advisory review', async () => {
+    const prisma = createPrisma({
+      submission: createSubmission({ teamAdminId: 'admin-b' }),
+    });
+    const aiService = createAiService();
+    aiService.generate.mockResolvedValue({
+      text: VALID_TEXT,
+      model: 'gemini-2.5-flash',
+    });
+    const viewer: OperixViewer = {
+      ...createViewer(),
+      userId: 'admin-b',
+    };
+
+    await expect(
+      createService(prisma, aiService).analyze(viewer, 'submission-public-a'),
+    ).resolves.toBeDefined();
+    expect(aiService.generate).toHaveBeenCalledTimes(1);
   });
 
   it('stops before reading when AI is disabled', async () => {

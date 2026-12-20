@@ -28,6 +28,11 @@ import {
 } from '../../shared/time/business-time.js';
 import type { UpdateTaskRecurrenceDto } from './dto/update-task-recurrence.dto.js';
 import {
+  buildRecurrenceScopeWhere,
+  buildTaskScopeWhere,
+} from './policies/task-scope.policy.js';
+import { hasTaskMutationAuthority } from './policies/task-mutation-authority.policy.js';
+import {
   TASK_ACTIVITY,
   TASK_ERROR_CODE,
   TASK_NOTIFICATION,
@@ -97,9 +102,9 @@ export class TaskRecurrenceService {
     });
   }
 
-  async getRecurrence(_viewer: OperixViewer, publicId: string) {
-    const recurrence = await this.prisma.taskRecurrence.findUnique({
-      where: { publicId },
+  async getRecurrence(viewer: OperixViewer, publicId: string) {
+    const recurrence = await this.prisma.taskRecurrence.findFirst({
+      where: this.scopedSeriesWhere(viewer, publicId),
       select: recurrenceSelect,
     });
     if (!recurrence) throw this.notFound();
@@ -107,13 +112,17 @@ export class TaskRecurrenceService {
   }
 
   async listOccurrences(
-    _viewer: OperixViewer,
+    viewer: OperixViewer,
     publicId: string,
   ): Promise<SafeTaskResponse[]> {
-    const recurrence = await this.prisma.taskRecurrence.findUnique({
-      where: { publicId },
+    const taskScope = buildTaskScopeWhere(viewer);
+    const occurrenceWhere: Prisma.TaskWhereInput =
+      Object.keys(taskScope).length > 0 ? { AND: [taskScope] } : {};
+    const recurrence = await this.prisma.taskRecurrence.findFirst({
+      where: this.scopedSeriesWhere(viewer, publicId),
       select: {
         tasks: {
+          where: occurrenceWhere,
           select: taskSelect,
           orderBy: [{ dueAt: 'desc' }, { id: 'desc' }],
         },
@@ -130,8 +139,8 @@ export class TaskRecurrenceService {
     dto: UpdateTaskRecurrenceDto,
   ) {
     return runSerializableTransaction(this.prisma, async (tx) => {
-      const existing = await tx.taskRecurrence.findUnique({
-        where: { publicId },
+      const existing = await tx.taskRecurrence.findFirst({
+        where: this.scopedSeriesWhere(viewer, publicId),
         select: {
           id: true,
           createdById: true,
@@ -143,17 +152,16 @@ export class TaskRecurrenceService {
           anchorLocalTime: true,
           nextOccurrenceAt: true,
           scope: true,
+          teamId: true,
+          team: { select: { adminId: true } },
         },
       });
       if (!existing) throw this.notFound();
-      if (
-        viewer.role !== UserRole.SUPER_ADMIN &&
-        existing.createdById !== viewer.userId
-      ) {
+      if (!hasTaskMutationAuthority(viewer, existing)) {
         throw new AppException(
           HttpStatus.FORBIDDEN,
           APP_ERROR_CODE.FORBIDDEN,
-          'Only the recurrence owner or a Super Admin may update it.',
+          'You do not have access to this action.',
         );
       }
       let responsibleUserId: string | undefined;
@@ -162,6 +170,12 @@ export class TaskRecurrenceService {
           where: {
             publicId: dto.responsibleUserId,
             status: UserStatus.ACTIVE,
+            ...(existing.teamId
+              ? {
+                  role: UserRole.MEMBER,
+                  teamMembership: { teamId: existing.teamId },
+                }
+              : {}),
           },
           select: { id: true },
         });
@@ -281,7 +295,14 @@ export class TaskRecurrenceService {
             where: { id: recurrenceId },
             include: {
               defaultResponsibleUser: {
-                select: { id: true, name: true, email: true, status: true },
+                select: {
+                  id: true,
+                  name: true,
+                  email: true,
+                  status: true,
+                  role: true,
+                  teamMembership: { select: { teamId: true } },
+                },
               },
               createdBy: { select: { id: true, status: true } },
               team: { select: { id: true } },
@@ -331,6 +352,22 @@ export class TaskRecurrenceService {
               TaskRecurrenceBlockedReason.RESPONSIBLE_NOT_ACTIVE,
             );
             return 'blocked' as const;
+          }
+          if (recurrence.teamId !== null) {
+            const responsible = recurrence.defaultResponsibleUser;
+            if (
+              responsible.role !== UserRole.MEMBER ||
+              responsible.teamMembership?.teamId !== recurrence.teamId
+            ) {
+              await this.recordBlocked(
+                tx,
+                recurrence,
+                occurrenceKey,
+                TaskRecurrenceBlockedReason.TEAM_NOT_AVAILABLE,
+                { detail: 'RESPONSIBLE_NOT_IN_TEAM' },
+              );
+              return 'blocked' as const;
+            }
           }
           const anchor = createRecurrenceAnchor(
             recurrence.anchorDueAt,
@@ -491,6 +528,7 @@ export class TaskRecurrenceService {
     },
     occurrenceKey: string,
     reason: TaskRecurrenceBlockedReason,
+    extraMetadata: Record<string, unknown> = {},
   ): Promise<void> {
     if (
       recurrence.lastBlockedOccurrenceKey === occurrenceKey &&
@@ -503,7 +541,7 @@ export class TaskRecurrenceService {
       action: TASK_ACTIVITY.TASK_RECURRENCE_BLOCKED,
       entityType: 'TASK_RECURRENCE',
       entityId: recurrence.id,
-      metadata: { reason },
+      metadata: { reason, ...extraMetadata },
     });
     let receivers: string[] = [];
     if (recurrence.createdBy.status === UserStatus.ACTIVE) {
@@ -572,6 +610,21 @@ export class TaskRecurrenceService {
       createdAt: recurrence.createdAt,
       updatedAt: recurrence.updatedAt,
     };
+  }
+
+  /**
+   * Series reads are authorized inside SQL, so an out-of-scope series is
+   * indistinguishable from a missing one and no ordering, limit or count can
+   * observe rows the viewer is not authorized to see.
+   */
+  private scopedSeriesWhere(
+    viewer: OperixViewer,
+    publicId: string,
+  ): Prisma.TaskRecurrenceWhereInput {
+    const scope = buildRecurrenceScopeWhere(viewer);
+    return Object.keys(scope).length > 0
+      ? { publicId, AND: [scope] }
+      : { publicId };
   }
 
   private notFound(): AppException {

@@ -68,6 +68,29 @@ export class ListTaskQueryDto extends PaginationQueryDto {
   @IsBoolean()
   overdue?: boolean;
 
+  /**
+   * Read-only discovery filter for the Task Board `Available` view. It narrows
+   * to Tasks that `claimTask` would currently accept and, together with the
+   * controller's `ORGANIZATION` read mode, selects the Open Claim discovery
+   * pool: organization-wide GLOBAL Tasks, plus the current Team's TEAM Tasks for
+   * a Member. It never grants claim authority, which stays role-gated in the
+   * mutation path.
+   */
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => {
+    if (value === 'true') {
+      return true;
+    }
+
+    if (value === 'false') {
+      return false;
+    }
+
+    return value;
+  })
+  @IsBoolean()
+  claimable?: boolean;
+
   @IsOptional()
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,

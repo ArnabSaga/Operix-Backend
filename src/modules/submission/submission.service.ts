@@ -4,6 +4,7 @@ import {
   TaskCompletionMode,
   TaskStatus,
   UserRole,
+  UserStatus,
 } from '../../../generated/prisma/enums.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { writeActivity } from '../../shared/activity/activity-write.js';
@@ -108,7 +109,14 @@ export class SubmissionService {
               id: true,
               status: true,
               completionMode: true,
+              teamId: true,
               reviewerUserId: true,
+              team: {
+                select: {
+                  adminId: true,
+                  admin: { select: { role: true, status: true } },
+                },
+              },
             },
           });
 
@@ -228,19 +236,23 @@ export class SubmissionService {
             },
           });
 
-          await createNotification(tx, {
-            receiverId: task.reviewerUserId,
-            actorId: viewer.userId,
-            type: isResubmission
-              ? SUBMISSION_NOTIFICATION.TASK_RESUBMITTED
-              : SUBMISSION_NOTIFICATION.TASK_SUBMITTED,
-            title: isResubmission ? 'Task resubmitted' : 'Task submitted',
-            body: isResubmission
-              ? 'A revised task submission is ready for review.'
-              : 'A task submission is ready for review.',
-            targetType: 'SUBMISSION',
-            targetId: submission.id,
-          });
+          const reviewerId = this.resolveNotificationReviewerId(task);
+
+          if (reviewerId !== null) {
+            await createNotification(tx, {
+              receiverId: reviewerId,
+              actorId: viewer.userId,
+              type: isResubmission
+                ? SUBMISSION_NOTIFICATION.TASK_RESUBMITTED
+                : SUBMISSION_NOTIFICATION.TASK_SUBMITTED,
+              title: isResubmission ? 'Task resubmitted' : 'Task submitted',
+              body: isResubmission
+                ? 'A revised task submission is ready for review.'
+                : 'A task submission is ready for review.',
+              targetType: 'SUBMISSION',
+              targetId: submission.id,
+            });
+          }
 
           if (uploaded.length === 0) {
             return submission;
@@ -583,6 +595,39 @@ export class SubmissionService {
     });
 
     return attachments.map(mapSubmissionAttachmentResponse);
+  }
+
+  /**
+   * Resolves the recipient of a "ready for review" notification.
+   *
+   * A Team bound Task notifies the Admin who currently administers its Team. The
+   * historical `Task.reviewerUserId` is deliberately not used as a fallback: if
+   * the Team has no eligible active Admin, the submission is preserved and no
+   * notification is written, rather than routing review work to someone who no
+   * longer owns it. A Teamless Task keeps the named-reviewer recipient.
+   */
+  private resolveNotificationReviewerId(task: {
+    teamId: string | null;
+    reviewerUserId: string | null;
+    team: {
+      adminId: string;
+      admin: { role: UserRole; status: UserStatus };
+    } | null;
+  }): string | null {
+    if (task.teamId !== null) {
+      const team = task.team;
+
+      if (
+        team?.admin.role === UserRole.ADMIN &&
+        team.admin.status === UserStatus.ACTIVE
+      ) {
+        return team.adminId;
+      }
+
+      return null;
+    }
+
+    return task.reviewerUserId;
   }
 
   private async assertSubmissionPrecheck(

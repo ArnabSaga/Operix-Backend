@@ -17,8 +17,8 @@ import { RequireRoles } from '../../../shared/auth/require-roles.decorator.js';
 import { ViewerContextGuard } from '../../../shared/auth/viewer-context.guard.js';
 import type { OperixViewer } from '../../../shared/auth/viewer.interface.js';
 import { PublicIdPipe } from '../../../shared/identity/public-id.pipe.js';
-import { PaginationQueryDto } from '../../../shared/pagination/pagination.dto.js';
 import { CreateMemberDto } from './dto/create-member.dto.js';
+import { ListMembersQueryDto } from './dto/list-members-query.dto.js';
 import { TransferMemberDto } from './dto/transfer-member.dto.js';
 import { UpdateMemberDto } from './dto/update-member.dto.js';
 import { UpdateMemberStatusDto } from './dto/update-member-status.dto.js';
@@ -43,7 +43,7 @@ export class MemberController {
   @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   listMembers(
     @CurrentViewer() viewer: OperixViewer,
-    @Query() query: PaginationQueryDto,
+    @Query() query: ListMembersQueryDto,
   ) {
     return this.memberService.listMembers(viewer, query);
   }

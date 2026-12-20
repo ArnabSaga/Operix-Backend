@@ -22,6 +22,7 @@ const sensitiveKeys = new Set([
 const activityMetadataAllowlist: Record<string, ReadonlySet<string>> = {
   ADMIN_STATUS_CHANGED: new Set(['previousStatus', 'newStatus']),
   MEMBER_STATUS_CHANGED: new Set(['previousStatus', 'newStatus']),
+  PROFILE_UPDATED: new Set(['changedFields']),
   TEAM_UPDATED: new Set(['previousName', 'newName']),
   TASK_CREATED: new Set(['referenceCode']),
   TASK_ATTACHMENTS_ADDED: new Set(['fileCount']),
@@ -32,7 +33,7 @@ const activityMetadataAllowlist: Record<string, ReadonlySet<string>> = {
   TASK_RECURRENCE_UPDATED: new Set([]),
   TASK_RECURRENCE_PAUSED: new Set([]),
   TASK_RECURRENCE_RESUMED: new Set([]),
-  TASK_RECURRENCE_BLOCKED: new Set(['reason']),
+  TASK_RECURRENCE_BLOCKED: new Set(['reason', 'detail']),
   TASK_OCCURRENCE_GENERATED: new Set(['occurrenceKey']),
   TASK_REMINDER_SENT: new Set([]),
   TASK_COMPLETED_DIRECT: new Set([]),
@@ -43,6 +44,7 @@ const activityMetadataAllowlist: Record<string, ReadonlySet<string>> = {
   TASK_SELF_CLAIM_ENABLED: new Set([]),
   TASK_SELF_CLAIM_DISABLED: new Set([]),
   TASK_CLAIMED: new Set([]),
+  TASK_RELEASED: new Set([]),
   TASK_UPDATED: new Set(['changedFields']),
   TASK_SUBMITTED: new Set(['version']),
   TASK_RESUBMITTED: new Set(['version']),
@@ -83,11 +85,12 @@ const activityMetadataAllowlist: Record<string, ReadonlySet<string>> = {
     'updatedRows',
     'alreadyPresentRows',
   ]),
-  HISTORICAL_TASK_IMPORT_EXECUTED: new Set([
+  HISTORICAL_TASKS_IMPORTED: new Set([
     'mappingProfile',
     'sourceRows',
     'importedRows',
     'alreadyPresentRows',
+    'crossTeamRows',
   ]),
   REGISTRATION_REQUESTED: new Set([]),
   REGISTRATION_APPROVED: new Set([]),

@@ -54,6 +54,20 @@ export interface ApplicationConfiguration {
   rateLimit: {
     apiSecret: string;
   };
+
+  connect: {
+    presenceAwayAfterMs: number;
+    presenceOfflineGraceMs: number;
+    typingTtlMs: number;
+    maintenanceIntervalMs: number;
+    sessionRevalidationIntervalMs: number;
+    maxConnectionsPerUser: number;
+    maxSubscriptionsPerSocket: number;
+    maxHttpBufferSizeBytes: number;
+    messageRateLimit: number;
+    typingRateLimit: number;
+    subscribeRateLimit: number;
+  };
 }
 
 export default function configuration(): ApplicationConfiguration {
@@ -129,7 +143,63 @@ export default function configuration(): ApplicationConfiguration {
     rateLimit: {
       apiSecret: process.env.API_RATE_LIMIT_SECRET ?? '',
     },
+
+    // CONNECT-B3 real-time transport. Every value is optional and has a safe
+    // default so an existing deployment keeps starting without new variables.
+    connect: {
+      presenceAwayAfterMs: positiveInteger(
+        process.env.CONNECT_PRESENCE_AWAY_AFTER_MS,
+        300_000,
+      ),
+      presenceOfflineGraceMs: positiveInteger(
+        process.env.CONNECT_PRESENCE_OFFLINE_GRACE_MS,
+        30_000,
+      ),
+      typingTtlMs: positiveInteger(process.env.CONNECT_TYPING_TTL_MS, 6_000),
+      maintenanceIntervalMs: positiveInteger(
+        process.env.CONNECT_MAINTENANCE_INTERVAL_MS,
+        15_000,
+      ),
+      sessionRevalidationIntervalMs: positiveInteger(
+        process.env.CONNECT_SESSION_REVALIDATION_INTERVAL_MS,
+        60_000,
+      ),
+      maxConnectionsPerUser: positiveInteger(
+        process.env.CONNECT_MAX_CONNECTIONS_PER_USER,
+        10,
+      ),
+      maxSubscriptionsPerSocket: positiveInteger(
+        process.env.CONNECT_MAX_SUBSCRIPTIONS_PER_SOCKET,
+        200,
+      ),
+      maxHttpBufferSizeBytes: positiveInteger(
+        process.env.CONNECT_MAX_HTTP_BUFFER_SIZE,
+        65_536,
+      ),
+      messageRateLimit: positiveInteger(
+        process.env.CONNECT_MESSAGE_RATE_LIMIT,
+        60,
+      ),
+      typingRateLimit: positiveInteger(
+        process.env.CONNECT_TYPING_RATE_LIMIT,
+        120,
+      ),
+      subscribeRateLimit: positiveInteger(
+        process.env.CONNECT_SUBSCRIBE_RATE_LIMIT,
+        120,
+      ),
+    },
   };
+}
+
+function positiveInteger(value: string | undefined, fallback: number): number {
+  if (value === undefined || value.trim().length === 0) {
+    return fallback;
+  }
+
+  const parsed = Number(value);
+
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function resolveSwaggerEnabled(

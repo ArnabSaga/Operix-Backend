@@ -48,6 +48,15 @@ export class TeamController {
     return this.teamService.listTeams(viewer, query);
   }
 
+  @Get('directory')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  getTeamDirectory(
+    @CurrentViewer() viewer: OperixViewer,
+    @Query() query: PaginationQueryDto,
+  ) {
+    return this.teamService.getTeamDirectory(viewer, query);
+  }
+
   @Get(':teamId')
   @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   getTeam(

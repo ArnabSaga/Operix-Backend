@@ -13,7 +13,11 @@ export function buildSubmissionScopeWhere(
     return {
       OR: [
         { submittedById: viewer.userId },
-        { task: { reviewerUserId: viewer.userId } },
+        // A named reviewer keeps read access only for a Teamless Task. A Task
+        // that belongs to a Team is readable through the current Team scope
+        // below, so a former Team Admin cannot keep reading it through the
+        // historical reviewer attribution.
+        { task: { teamId: null, reviewerUserId: viewer.userId } },
         {
           task: {
             teamId: {

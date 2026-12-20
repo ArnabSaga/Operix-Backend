@@ -9,6 +9,7 @@ import {
 } from '../../../generated/prisma/enums';
 import { PrismaService } from '../../../src/database/prisma.service';
 import { TASK_ERROR_CODE } from '../../../src/modules/task/task.constant';
+import { buildTaskScopeWhere } from '../../../src/modules/task/policies/task-scope.policy';
 import { TaskService } from '../../../src/modules/task/task.service';
 import { APP_ERROR_CODE } from '../../../src/shared/errors/app-error-code.constant';
 import type { OperixViewer } from '../../../src/shared/auth/viewer.interface';
@@ -71,10 +72,15 @@ function selectedTask(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function createHarness(taskOverrides: Record<string, unknown> = {}) {
+function createHarness(
+  taskOverrides: Record<string, unknown> = {},
+  options: { notFound?: boolean } = {},
+) {
   const initial = {
     id: 'task-private',
     createdById: 'owner-admin',
+    teamId: 'team-a',
+    team: { adminId: 'owner-admin' },
     status: TaskStatus.PENDING,
     startedAt: null,
     dueAt: null,
@@ -96,9 +102,12 @@ function createHarness(taskOverrides: Record<string, unknown> = {}) {
     distribution: initial.distribution,
     reminder: initial.reminder,
   });
+  const findFirst = jestApi
+    .fn()
+    .mockResolvedValue(options.notFound ? null : initial);
   const tx = {
     task: {
-      findFirst: jestApi.fn().mockResolvedValue(initial),
+      findFirst,
       findUnique: jestApi.fn().mockResolvedValue(result),
       update: jestApi.fn().mockResolvedValue(result),
     },
@@ -116,7 +125,7 @@ function createHarness(taskOverrides: Record<string, unknown> = {}) {
     prisma as unknown as PrismaService,
     { sendTaskAssignedEmail: jestApi.fn() } as never,
   );
-  return { service, tx };
+  return { service, tx, findFirst };
 }
 
 function expectCode(error: unknown, status: number, code: string): void {
@@ -166,11 +175,51 @@ describe('TaskService updateTask', () => {
     ).resolves.toMatchObject({ title: 'Updated title' });
   });
 
-  it('denies a non-owner Admin before lifecycle disclosure', async () => {
-    const { service } = createHarness({
+  it('allows a newly appointed Team Admin to edit a predecessor Task', async () => {
+    const { service, tx } = createHarness({
+      createdById: 'previous-admin',
+      team: { adminId: 'current-admin' },
+    });
+
+    const result = await service.updateTask(
+      viewer(UserRole.ADMIN, 'current-admin'),
+      '11111111-1111-4111-8111-111111111111',
+      { title: 'Updated title' },
+    );
+
+    expect(result.title).toBe('Updated title');
+    expect(tx.task.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ title: 'Updated title' }) as object,
+      }),
+    );
+  });
+
+  it('denies the former Team Admin before lifecycle disclosure', async () => {
+    const { service, tx } = createHarness({
       status: TaskStatus.IN_PROGRESS,
       startedAt: now,
+      createdById: 'former-admin',
+      team: { adminId: 'current-admin' },
     });
+
+    await service
+      .updateTask(
+        viewer(UserRole.ADMIN, 'former-admin'),
+        '11111111-1111-4111-8111-111111111111',
+        { title: 'Updated title' },
+      )
+      .then(() => fail('expected rejection'))
+      .catch((error: unknown) =>
+        expectCode(error, HttpStatus.FORBIDDEN, APP_ERROR_CODE.FORBIDDEN),
+      );
+
+    expect(tx.task.update).not.toHaveBeenCalled();
+    expect(tx.activityLog.create).not.toHaveBeenCalled();
+  });
+
+  it('masks a Task outside the viewer Team scope as not found', async () => {
+    const { service, tx, findFirst } = createHarness({}, { notFound: true });
 
     await service
       .updateTask(
@@ -180,8 +229,31 @@ describe('TaskService updateTask', () => {
       )
       .then(() => fail('expected rejection'))
       .catch((error: unknown) =>
-        expectCode(error, HttpStatus.FORBIDDEN, APP_ERROR_CODE.FORBIDDEN),
+        expectCode(error, HttpStatus.NOT_FOUND, TASK_ERROR_CODE.TASK_NOT_FOUND),
       );
+
+    const calls = (findFirst as unknown as { mock: { calls: unknown[][] } })
+      .mock.calls;
+    const argument = (calls[0]?.[0] ?? {}) as { where: { AND: unknown[] } };
+    expect(argument.where.AND[0]).toEqual({
+      publicId: '11111111-1111-4111-8111-111111111111',
+    });
+    expect(argument.where.AND[1]).toEqual(
+      buildTaskScopeWhere(viewer(UserRole.ADMIN, 'other-admin')),
+    );
+    expect(tx.task.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the creator rule for a Teamless Task', async () => {
+    const { service } = createHarness({ teamId: null, team: null });
+
+    await expect(
+      service.updateTask(
+        viewer(UserRole.ADMIN, 'owner-admin'),
+        '11111111-1111-4111-8111-111111111111',
+        { title: 'Updated title' },
+      ),
+    ).resolves.toMatchObject({ title: 'Updated title' });
   });
 
   it.each([

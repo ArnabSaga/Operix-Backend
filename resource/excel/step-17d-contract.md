@@ -236,3 +236,88 @@ Session
 ```
 
 It also must not send SMTP email or invoke normal live Task workflow services.
+
+## Cross-Team membership acknowledgement (Stage A2.2)
+
+Operix never rewrites a historical Task to match the assignee's current Team. The
+workbook's resolved Team is the attribution Team.
+
+A row is a cross-Team row when the source Team and the assignee's current Team
+both resolve and differ.
+
+Preview emits, per cross-Team row:
+
+```jsonc
+{
+  "severity": "WARNING",
+  "field": "teamId",
+  "sourceValue": "<source Team public uuid>",
+  "normalizedValue": "<source Team public uuid>",
+  "code": "HISTORICAL_TEAM_MEMBERSHIP_CONFLICT"
+}
+```
+
+Rules:
+
+- the warning never blocks import and never changes a row disposition;
+- `canImport` still depends only on invalid and conflicting rows;
+- an unresolved Team or Member stays a blocking `ERROR`;
+- the warning carries no name, email, or employee identifier;
+- already-present rows keep `ALREADY_PRESENT` and do not require acknowledgement.
+
+Execution accepts one optional multipart field:
+
+```http
+acknowledgeCrossTeamHistory: "true" | "false"
+```
+
+Only those two literals are accepted. Any other value is rejected with `400`.
+An absent or empty value means "not acknowledged".
+
+- Cross-Team **candidate** rows without acknowledgement:
+
+```http
+409 IMPORT_EXECUTION_BLOCKED
+```
+
+```jsonc
+{
+  "code": "IMPORT_EXECUTION_BLOCKED",
+  "details": {
+    "code": "HISTORICAL_TEAM_MEMBERSHIP_CONFLICT",
+    "rowCount": 2,
+    "sourceRows": [7, 11]
+  }
+}
+```
+
+  Zero Task, TaskAssignment, TaskStatusHistory, Notification, and Activity rows
+  are written.
+
+- With acknowledgement the import proceeds. Membership is revalidated inside the
+  serializable transaction; if an assignee's Team changed after analysis and the
+  request did not acknowledge it, the import is blocked with the same `409` and
+  nothing is written.
+- The audit Activity (`HISTORICAL_TASKS_IMPORTED`) records
+  `crossTeamRows` counted from the transaction state, alongside
+  `mappingProfile`, `sourceRows`, `importedRows`, and `alreadyPresentRows`. It
+  contains counts only.
+- Acknowledgement is per request. It never grants standing permission for later
+  imports.
+
+## Operator procedure (backend only)
+
+1. `POST /api/v1/imports/historical-tasks/preview` with the workbook.
+2. Review `summary.warningCount` and every `HISTORICAL_TEAM_MEMBERSHIP_CONFLICT`
+   issue; the Error Report endpoint lists them on a `Warnings` sheet.
+3. Fix genuine source errors. Cross-Team rows are expected when a Member has
+   since changed Teams; confirm the source Team is the historical attribution
+   Team.
+4. `POST /api/v1/imports/historical-tasks` with the same workbook and
+   `acknowledgeCrossTeamHistory=true`.
+5. On `409`, re-read `details.sourceRows`, re-preview, and never retry blind.
+6. Verify the response `verification` counts and the batch Activity
+   `crossTeamRows`.
+
+There is no Historical Import screen in the Operix frontend. This procedure is
+the operator interface.

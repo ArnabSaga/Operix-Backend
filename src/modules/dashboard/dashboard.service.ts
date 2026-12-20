@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import {
   ManagementReportStatus,
+  TaskReviewAction,
   TaskStatus,
   UserRole,
   UserStatus,
@@ -25,17 +26,33 @@ import {
   calculateWorkloadMetrics,
 } from '../performance/performance.calculator.js';
 import { performanceTaskSelect } from '../performance/performance.select.js';
+import { buildPerformanceMemberScopeWhere } from '../performance/policies/performance-scope.policy.js';
 import { isTaskOverdue } from '../task/task.mapper.js';
+import { TEAM_ERROR_CODE } from '../team/team.constant.js';
+import { buildTeamScopeWhere } from '../team/team-scope.policy.js';
 import {
   buildZonedCompletionTrend,
   calculateTaskKpis,
+  calculateTopContributorTotals,
   createEmptyReportStatusCounts,
+  createEmptyTopContributorContribution,
   createTaskStatusCountsFromTasks,
   isTaskDueSoon,
+  selectTopContributorRanking,
   startOfZonedTrendWindow,
+} from './dashboard.calculator.js';
+import type {
+  DashboardTopContributorCandidate,
+  DashboardTopContributorCompletionSource,
+  DashboardTopContributorRevisionSource,
 } from './dashboard.calculator.js';
 import {
   DASHBOARD_RECENT_LIMIT,
+  DASHBOARD_TOP_CONTRIBUTOR_LIMIT,
+  DASHBOARD_TOP_CONTRIBUTOR_MIN_COMPLETED_TASKS,
+  DASHBOARD_TOP_CONTRIBUTOR_POLICY,
+  DASHBOARD_TOP_CONTRIBUTOR_WINDOW,
+  DASHBOARD_KPI_COMPARISON_WINDOW_DAYS,
   DashboardTrendDays,
 } from './dashboard.constant.js';
 import type {
@@ -45,7 +62,11 @@ import type {
   DashboardOverviewResponse,
   DashboardOperationalSnapshot,
   DashboardTaskMetricSource,
+  DashboardTopContributorScope,
+  DashboardTopContributorsResponse,
   DashboardTrendsResponse,
+  DashboardKpiComparisonCounts,
+  DashboardKpiComparisonResponse,
   DashboardWorkloadResponse,
   MemberDashboardOverview,
   MemberDashboardWorkload,
@@ -127,12 +148,109 @@ export class DashboardService {
     return this.getMemberOverview(viewer, now);
   }
 
+  /**
+   * Previous-period executive counts for the four KPI cards
+   * (UI-FIDELITY-P2-C).
+   *
+   * A live task snapshot cannot say what a status *was*, so this reconstructs the
+   * baseline from the immutable status log:
+   *
+   * - the population is every task that already existed at the baseline
+   *   (`createdAt < baselineAt`) inside the viewer's normal scope;
+   * - a task with `completedAt`/`cancelledAt` at or before the baseline is
+   *   terminal then, which is stronger evidence than any log row;
+   * - otherwise the last `TaskStatusHistory.toStatus` at or before the baseline
+   *   is the status, defaulting to `PENDING` (the creation state) when none was
+   *   recorded;
+   * - `overdueTasks` applies the canonical rule *at the baseline instant*.
+   *
+   * The window is fixed server-side, and no count is backfilled or invented: the
+   * caller compares these numbers with the current cards and, when a denominator
+   * is zero, the UI shows an absence state instead of a percentage.
+   */
+  async getKpiComparison(
+    viewer: OperixViewer,
+  ): Promise<DashboardKpiComparisonResponse> {
+    const now = new Date();
+    const windowDays = DASHBOARD_KPI_COMPARISON_WINDOW_DAYS;
+    const baselineAt = new Date(now.getTime() - windowDays * 86_400_000);
+    const scope = this.buildTaskScopeWhere(viewer);
+
+    const tasks = await this.prisma.task.findMany({
+      where: { AND: [scope, { createdAt: { lt: baselineAt } }] },
+      select: {
+        id: true,
+        dueAt: true,
+        completedAt: true,
+        cancelledAt: true,
+      },
+    });
+
+    const terminalStatuses = new Set<TaskStatus>([
+      TaskStatus.COMPLETED,
+      TaskStatus.CANCELLED,
+    ]);
+
+    const statusAtBaseline = new Map<string, TaskStatus>();
+    if (tasks.length > 0) {
+      const history = await this.prisma.taskStatusHistory.findMany({
+        where: {
+          changedAt: { lte: baselineAt },
+          task: {
+            is: { AND: [scope, { createdAt: { lt: baselineAt } }] },
+          },
+        },
+        select: { taskId: true, toStatus: true },
+        orderBy: { changedAt: 'asc' },
+      });
+      // Ascending order means the last write for a task is its latest status.
+      for (const row of history) {
+        statusAtBaseline.set(row.taskId, row.toStatus);
+      }
+    }
+
+    const previous: DashboardKpiComparisonCounts = {
+      totalTasks: tasks.length,
+      completedTasks: 0,
+      inProgressTasks: 0,
+      overdueTasks: 0,
+    };
+
+    for (const task of tasks) {
+      let status: TaskStatus;
+      if (task.completedAt && task.completedAt <= baselineAt) {
+        status = TaskStatus.COMPLETED;
+      } else if (task.cancelledAt && task.cancelledAt <= baselineAt) {
+        status = TaskStatus.CANCELLED;
+      } else {
+        status = statusAtBaseline.get(task.id) ?? TaskStatus.PENDING;
+      }
+
+      if (status === TaskStatus.COMPLETED) previous.completedTasks += 1;
+      if (status === TaskStatus.IN_PROGRESS) previous.inProgressTasks += 1;
+      if (
+        task.dueAt &&
+        task.dueAt < baselineAt &&
+        !terminalStatuses.has(status)
+      ) {
+        previous.overdueTasks += 1;
+      }
+    }
+
+    return {
+      role: viewer.role,
+      context: this.createContext(viewer, now),
+      windowDays,
+      baselineAt,
+      previous,
+    };
+  }
+
   async getWorkload(
     viewer: OperixViewer,
     query: DashboardWorkloadQueryDto,
   ): Promise<DashboardWorkloadResponse> {
     const now = new Date();
-
     if (viewer.role === UserRole.SUPER_ADMIN) {
       return this.getSuperAdminWorkload(viewer, query, now);
     }
@@ -151,10 +269,14 @@ export class DashboardService {
     const now = new Date();
     const days = query.days ?? DashboardTrendDays.THIRTY;
     const start = startOfZonedTrendWindow(days, now, this.businessTimezone);
+    const teamId = query.teamId
+      ? await this.resolveTrendTeamId(viewer, query.teamId)
+      : null;
     const tasks = await this.prisma.task.findMany({
       where: {
         AND: [
           this.buildTaskScopeWhere(viewer),
+          ...(teamId ? [{ teamId }] : []),
           {
             completedAt: {
               gte: start,
@@ -178,6 +300,244 @@ export class DashboardService {
       ),
       context: this.createContext(viewer, now),
     };
+  }
+
+  /**
+   * Top Contributors leaderboard (UI-D05-C3-B1).
+   *
+   * Policy `COMPLETED_TASKS` v1: members ranked by the number of eligible
+   * tasks they completed inside the reporting window. This is a
+   * contribution-volume list, **not** a performance score. There is no
+   * weighting, no coefficient, no difficulty model and no percentage output,
+   * because none of those inputs exist in the data model.
+   *
+   * Attribution uses the established current-assignment V1 convention
+   * (`taskAssignment.unassignedAt === null`). It deliberately does **not** use
+   * `TaskStatusHistory.changedById`: on review approval that column holds the
+   * reviewing Admin, not the contributing Member, so actor-based attribution
+   * would credit managers for member work.
+   *
+   * The population is never paginated. `workload.byMember` and
+   * `/performance/members` are pages, and a rank read off a page is an
+   * inference rather than a measurement.
+   */
+  async getTopContributors(
+    viewer: OperixViewer,
+  ): Promise<DashboardTopContributorsResponse> {
+    const now = new Date();
+    const scope = this.resolveTopContributorScope(viewer);
+    const windowStart = startOfZonedTrendWindow(
+      DASHBOARD_TOP_CONTRIBUTOR_WINDOW.days,
+      now,
+      this.businessTimezone,
+    );
+    const window = { start: windowStart, endExclusive: now };
+    const responseBase = {
+      role: viewer.role,
+      context: this.createContext(viewer, now),
+      window: {
+        key: DASHBOARD_TOP_CONTRIBUTOR_WINDOW.key,
+        days: DASHBOARD_TOP_CONTRIBUTOR_WINDOW.days,
+        start: window.start,
+        endExclusive: window.endExclusive,
+      },
+      policy: {
+        key: DASHBOARD_TOP_CONTRIBUTOR_POLICY.key,
+        version: DASHBOARD_TOP_CONTRIBUTOR_POLICY.version,
+        minimumCompletedTasks: DASHBOARD_TOP_CONTRIBUTOR_MIN_COMPLETED_TASKS,
+      },
+      scope,
+    } satisfies Omit<
+      DashboardTopContributorsResponse,
+      'eligibleMemberCount' | 'entries' | 'self'
+    >;
+
+    /*
+      Phase 1: the complete authorized candidate population.
+
+      `buildPerformanceMemberScopeWhere` is the single existing definition of
+      "which MEMBER accounts may this viewer assess?" - Super Admin sees every
+      Member, an Admin sees exactly their current team scope, a Member sees
+      only themselves. Reusing it means the leaderboard cannot drift away from
+      the authorization rules the performance module already enforces.
+    */
+    const members = await this.prisma.user.findMany({
+      where: buildPerformanceMemberScopeWhere(viewer),
+      select: {
+        id: true,
+        publicId: true,
+        name: true,
+        status: true,
+        teamMembership: {
+          select: {
+            team: { select: { name: true } },
+          },
+        },
+      },
+    });
+
+    const candidates: DashboardTopContributorCandidate[] = members.map(
+      (member) => ({
+        id: member.id,
+        publicId: member.publicId,
+        name: member.name,
+        status: member.status,
+        teamName: member.teamMembership?.team.name ?? null,
+      }),
+    );
+
+    if (candidates.length === 0) {
+      // Nothing is authorized to rank, so no contribution query is issued at
+      // all. A Member always resolves to exactly one candidate, so this branch
+      // is reachable only for a role with an empty team scope.
+      return {
+        ...responseBase,
+        eligibleMemberCount: 0,
+        entries: [],
+        self: scope === 'SELF' ? createEmptyTopContributorContribution() : null,
+      };
+    }
+
+    const memberIds = candidates.map((candidate) => candidate.id);
+    const taskScopeWhere = this.buildTopContributorTaskScopeWhere(viewer);
+
+    /*
+      Phase 2: completions and revision events, concurrently, once each.
+
+      Both queries are bounded by the authorized member population *and* by the
+      viewer's task scope, and both run before the ranking is applied.
+    */
+    const [completionRows, revisionRows] = await Promise.all([
+      this.prisma.task.findMany({
+        where: {
+          AND: [
+            taskScopeWhere,
+            {
+              status: TaskStatus.COMPLETED,
+              completedAt: { gte: window.start, lt: window.endExclusive },
+              assignments: {
+                some: {
+                  responsibleUserId: { in: memberIds },
+                  unassignedAt: null,
+                },
+              },
+            },
+          ],
+        },
+        select: {
+          completedAt: true,
+          dueAt: true,
+          assignments: {
+            where: { unassignedAt: null },
+            select: { responsibleUserId: true },
+          },
+        },
+      }),
+      this.prisma.taskReview.findMany({
+        where: {
+          action: TaskReviewAction.REQUEST_REVISION,
+          reviewedAt: { gte: window.start, lt: window.endExclusive },
+          submission: {
+            submittedById: { in: memberIds },
+            task: { is: taskScopeWhere },
+          },
+        },
+        select: {
+          reviewedAt: true,
+          submission: { select: { submittedById: true } },
+        },
+      }),
+    ]);
+
+    const completions: DashboardTopContributorCompletionSource[] =
+      completionRows.map((row) => ({
+        completedAt: row.completedAt,
+        dueAt: row.dueAt,
+        responsibleUserIds: row.assignments.map(
+          (assignment) => assignment.responsibleUserId,
+        ),
+      }));
+
+    const revisions: DashboardTopContributorRevisionSource[] = revisionRows.map(
+      (row) => ({
+        submittedById: row.submission.submittedById,
+        reviewedAt: row.reviewedAt,
+      }),
+    );
+
+    const totalsByMemberId = calculateTopContributorTotals(
+      completions,
+      revisions,
+      window,
+    );
+
+    if (scope === 'SELF') {
+      /*
+        A Member never receives ranked entries. `entries` stays empty and the
+        payload carries only their own totals, so no organization-wide or
+        team-wide ordering can be inferred from the response.
+      */
+      const self =
+        totalsByMemberId.get(viewer.userId) ??
+        createEmptyTopContributorContribution();
+
+      return {
+        ...responseBase,
+        eligibleMemberCount:
+          self.completedTasks >= DASHBOARD_TOP_CONTRIBUTOR_MIN_COMPLETED_TASKS
+            ? 1
+            : 0,
+        entries: [],
+        self,
+      };
+    }
+
+    const { eligibleMemberCount, entries } = selectTopContributorRanking({
+      candidates,
+      totalsByMemberId,
+      minimumCompletedTasks: DASHBOARD_TOP_CONTRIBUTOR_MIN_COMPLETED_TASKS,
+      limit: DASHBOARD_TOP_CONTRIBUTOR_LIMIT,
+    });
+
+    return {
+      ...responseBase,
+      eligibleMemberCount,
+      entries,
+      self: null,
+    };
+  }
+
+  private resolveTopContributorScope(
+    viewer: OperixViewer,
+  ): DashboardTopContributorScope {
+    if (viewer.role === UserRole.SUPER_ADMIN) return 'ORGANIZATION';
+    if (viewer.role === UserRole.ADMIN) return 'TEAM';
+
+    return 'SELF';
+  }
+
+  /**
+   * Task-scope predicate applied to both the completion and the revision
+   * query (D-2).
+   *
+   * An Admin ranking is restricted to tasks that belong to the Admin's
+   * authorized teams. GLOBAL/teamless tasks are excluded on purpose: the Admin
+   * Dashboard KPIs already count only team-scoped work, and a leaderboard that
+   * silently included work the rest of that dashboard cannot see would make
+   * the two surfaces disagree. A Super Admin already reads every task, so
+   * GLOBAL work is included there.
+   *
+   * A Member needs no task filter: the member-id predicate already restricts
+   * the query to work they are currently responsible for.
+   */
+  private buildTopContributorTaskScopeWhere(
+    viewer: OperixViewer,
+  ): Prisma.TaskWhereInput {
+    if (viewer.role === UserRole.ADMIN) {
+      return this.buildAdminTaskWhere(this.getAdminTeamIds(viewer));
+    }
+
+    return {};
   }
 
   async getWorkloadForExport(
@@ -1003,6 +1363,45 @@ export class DashboardService {
     }
 
     return counts;
+  }
+
+  /**
+   * Resolves an optional Team window for `/dashboard/trends` (UI-KPI-T1).
+   *
+   * Membership is checked against the canonical Team scope policy, so an Admin
+   * can only trend a Team they own and a Member is rejected outright. The
+   * internal Team id is returned and the task predicate still passes through the
+   * caller's normal task scope, so the two filters cannot disagree.
+   */
+  private async resolveTrendTeamId(
+    viewer: OperixViewer,
+    teamPublicId: string,
+  ): Promise<string> {
+    if (viewer.role === UserRole.MEMBER) {
+      throw new AppException(
+        HttpStatus.FORBIDDEN,
+        APP_ERROR_CODE.FORBIDDEN,
+        'You do not have access to this resource.',
+      );
+    }
+
+    const team = await this.prisma.team.findFirst({
+      where: {
+        publicId: teamPublicId,
+        AND: [buildTeamScopeWhere(viewer)],
+      },
+      select: { id: true },
+    });
+
+    if (!team) {
+      throw new AppException(
+        HttpStatus.NOT_FOUND,
+        TEAM_ERROR_CODE.TEAM_NOT_FOUND,
+        'Team not found.',
+      );
+    }
+
+    return team.id;
   }
 
   private buildTaskScopeWhere(viewer: OperixViewer): Prisma.TaskWhereInput {

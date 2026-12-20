@@ -5,6 +5,7 @@ import {
   UserRole,
 } from '../../../../generated/prisma/enums.js';
 import type { OperixViewer } from '../../../shared/auth/viewer.interface.js';
+import { resolveTaskMutationAuthority } from './task-mutation-authority.policy.js';
 
 export type TaskAttachmentMutationDecision =
   | { allowed: true; authority: TaskAttachmentMutationAuthority }
@@ -14,6 +15,14 @@ export const TASK_ATTACHMENT_AUTHORITY = {
   SUPER_ADMIN: 'SUPER_ADMIN',
   OWNER_ADMIN: 'OWNER_ADMIN',
   RESPONSIBLE_USER: 'RESPONSIBLE_USER',
+  /**
+   * A responsible ADMIN on a GLOBAL Task.
+   *
+   * Deliberately distinct from `OWNER_ADMIN` so claiming organization-wide work
+   * can never be confused with administrative authority, and so the uploader
+   * ownership lane is explicit rather than inferred from a role.
+   */
+  RESPONSIBLE_ADMIN_GLOBAL: 'RESPONSIBLE_ADMIN_GLOBAL',
 } as const;
 
 export type TaskAttachmentMutationAuthority =
@@ -21,7 +30,9 @@ export type TaskAttachmentMutationAuthority =
 
 interface TaskAttachmentAuthoritySource {
   scope: TaskScope;
+  teamId: string | null;
   createdById: string;
+  team: { adminId: string } | null;
   responsibleUserId: string | null;
 }
 
@@ -40,7 +51,15 @@ export function resolveTaskAttachmentMutationAuthority(
     return TASK_ATTACHMENT_AUTHORITY.SUPER_ADMIN;
   }
 
-  if (viewer.role === UserRole.ADMIN && task.createdById === viewer.userId) {
+  // Administrative authority follows the current Team administration
+  // relationship for a Team bound Task (the constant keeps its historical
+  // `OWNER_ADMIN` name and now means "current Team Admin"), and the unchanged
+  // creator rule for a Teamless Task. A historical creator never qualifies for
+  // a Team bound Task, so a former Team Admin loses this authority immediately.
+  if (
+    viewer.role === UserRole.ADMIN &&
+    resolveTaskMutationAuthority(viewer, task) !== null
+  ) {
     return TASK_ATTACHMENT_AUTHORITY.OWNER_ADMIN;
   }
 
@@ -53,7 +72,33 @@ export function resolveTaskAttachmentMutationAuthority(
     return TASK_ATTACHMENT_AUTHORITY.RESPONSIBLE_USER;
   }
 
+  // A responsible ADMIN participates in GLOBAL execution exactly like a
+  // responsible MEMBER: same lifecycle window, same uploader-scoped deletion,
+  // same post-distribution exception. This grants no administrative authority.
+  if (
+    viewer.role === UserRole.ADMIN &&
+    task.scope === TaskScope.GLOBAL &&
+    task.responsibleUserId === viewer.userId
+  ) {
+    return TASK_ATTACHMENT_AUTHORITY.RESPONSIBLE_ADMIN_GLOBAL;
+  }
+
   return null;
+}
+
+/**
+ * Authorities that may only delete the attachment they uploaded themselves.
+ *
+ * One predicate keeps the policy and the service in step, so a future authority
+ * cannot silently inherit delete-any capability by omission.
+ */
+export function isUploaderScopedAttachmentAuthority(
+  authority: TaskAttachmentMutationAuthority,
+): boolean {
+  return (
+    authority === TASK_ATTACHMENT_AUTHORITY.RESPONSIBLE_USER ||
+    authority === TASK_ATTACHMENT_AUTHORITY.RESPONSIBLE_ADMIN_GLOBAL
+  );
 }
 
 export function canMutateTaskAttachments(
@@ -94,12 +139,12 @@ export function getTaskAttachmentMutationDecision(
   }
 
   if (task.distribution?.status === TaskDistributionStatus.SENT) {
-    const responsibleMemberGlobalException =
+    const responsibleUserGlobalException =
       task.scope === TaskScope.GLOBAL &&
-      viewer.role === UserRole.MEMBER &&
-      authority === TASK_ATTACHMENT_AUTHORITY.RESPONSIBLE_USER;
+      (authority === TASK_ATTACHMENT_AUTHORITY.RESPONSIBLE_USER ||
+        authority === TASK_ATTACHMENT_AUTHORITY.RESPONSIBLE_ADMIN_GLOBAL);
 
-    if (!responsibleMemberGlobalException) {
+    if (!responsibleUserGlobalException) {
       return { allowed: false, reason: 'LOCKED' };
     }
   }

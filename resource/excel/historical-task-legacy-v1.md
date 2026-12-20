@@ -311,3 +311,20 @@ TaskReview
 Notification
 SMTP email
 ```
+
+## Cross-Team membership (Stage A2.2)
+
+The `Team ID` column is the historical attribution Team. It is never replaced by
+the assignee's current Team.
+
+Preview compares the resolved `Team ID` with the assignee's current
+`TeamMember.teamId`. When they differ the row stays valid and importable, and the
+preview adds one `HISTORICAL_TEAM_MEMBERSHIP_CONFLICT` warning
+(`severity = WARNING`, `field = teamId`).
+
+Execution requires `acknowledgeCrossTeamHistory=true` whenever at least one
+cross-Team row would create a new Task. Membership is revalidated inside the
+import transaction, so a Team change between preview and execution is caught. The
+batch Activity records the final `crossTeamRows` count.
+
+See `step-17d-contract.md` for the full request, response, and operator procedure.

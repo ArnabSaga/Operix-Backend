@@ -17,7 +17,12 @@ export const taskSelect = {
   allowSelfClaim: true,
   scheduledStartAt: true,
   occurrenceKey: true,
-  team: { select: { publicId: true, name: true } },
+  /**
+   * Internal ownership identity. Read by `shouldRedactTask` only. It is never
+   * mapped into a response; `mapTaskResponse` continues to emit `publicId`.
+   */
+  createdById: true,
+  team: { select: { publicId: true, name: true, adminId: true } },
   category: { select: { publicId: true } },
   reviewer: {
     select: {
@@ -42,6 +47,11 @@ export const taskSelect = {
     where: { unassignedAt: null },
     take: 1,
     select: {
+      /**
+       * Internal responsible identity. Read by `shouldRedactTask` only and
+       * never mapped into a response.
+       */
+      responsibleUserId: true,
       responsibleUser: {
         select: {
           publicId: true,

@@ -57,8 +57,28 @@ export async function runSerializableTransaction<T>(
 }
 
 export function isTransactionConflict(error: unknown): boolean {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+
+  if (error.code === 'P2034') return true;
+
+  // A raw `SELECT ... FOR UPDATE` that loses a serializable race surfaces as a
+  // raw-query failure carrying the PostgreSQL SQLSTATE (or a driver-adapter
+  // write conflict) instead of P2034. Treat it as the same retryable conflict so
+  // the lock protocol re-reads and returns a business error rather than a 500.
+  const meta = error.meta as
+    | {
+        code?: unknown;
+        driverAdapterError?: {
+          cause?: { originalCode?: unknown; kind?: unknown };
+        };
+      }
+    | undefined;
+  if (meta?.code === '40001' || meta?.code === '40P01') return true;
+
+  const cause = meta?.driverAdapterError?.cause;
   return (
-    error instanceof Prisma.PrismaClientKnownRequestError &&
-    error.code === 'P2034'
+    cause?.originalCode === '40001' ||
+    cause?.originalCode === '40P01' ||
+    cause?.kind === 'TransactionWriteConflict'
   );
 }

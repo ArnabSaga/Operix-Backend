@@ -43,9 +43,10 @@ function assignableTask(overrides: Record<string, unknown> = {}) {
     dueAt: new Date('2026-11-01T09:00:00.000Z'),
     status: TaskStatus.PENDING,
     scope: TaskScope.TEAM,
+    teamId: 'team-public',
     createdById: 'admin-db',
     completionMode: TaskCompletionMode.REVIEW_REQUIRED,
-    team: { name: 'Quality' },
+    team: { name: 'Quality', adminId: 'admin-db' },
     category: { id: 'category-db', name: 'Quality records' },
     assignments: [],
     ...overrides,
@@ -126,6 +127,35 @@ function harness(options: { task?: unknown; members?: unknown[] } = {}) {
   };
 }
 
+interface CandidateWhere {
+  AND: Record<string, unknown>[];
+}
+
+function candidateWhere(test: ReturnType<typeof harness>): CandidateWhere {
+  const calls = test.prisma.user.findMany.mock.calls as unknown as [
+    { where: CandidateWhere },
+  ][];
+  const first = calls[0];
+  if (!first) throw new Error('Expected the candidate query to run.');
+  return first[0].where;
+}
+
+/**
+ * The Team eligibility clause added for Team bound Tasks.
+ *
+ * The Member scope predicate also nests a `teamMembership.teamId`, but as a
+ * `{ in: [...] }` filter object, so only the new clause yields a plain string.
+ */
+function candidateTeamClause(
+  where: CandidateWhere,
+): Record<string, unknown> | undefined {
+  return where.AND.find(
+    (entry) =>
+      typeof (entry.teamMembership as { teamId?: unknown } | undefined)
+        ?.teamId === 'string',
+  );
+}
+
 describe('TaskAssignmentAiService', () => {
   afterEach(() => jestApi.restoreAllMocks());
 
@@ -176,10 +206,64 @@ describe('TaskAssignmentAiService', () => {
           AND: [
             expect.objectContaining({ role: UserRole.MEMBER }),
             { status: UserStatus.ACTIVE },
+            { teamMembership: { teamId: 'team-public' } },
             { id: { notIn: ['current-member-db'] } },
           ],
         },
       }),
+    );
+  });
+
+  it('restricts the candidate pool to the Task Team for a Team bound Task', async () => {
+    const test = harness();
+
+    await test.service.generate(viewer(), assignableTask().publicId);
+
+    expect(candidateTeamClause(candidateWhere(test))).toEqual({
+      teamMembership: { teamId: 'team-public' },
+    });
+  });
+
+  it('does not add a Team predicate for a Teamless Task', async () => {
+    const test = harness({
+      task: assignableTask({
+        teamId: null,
+        team: null,
+        scope: TaskScope.GLOBAL,
+        completionMode: TaskCompletionMode.DIRECT,
+        createdById: 'admin-db',
+      }),
+    });
+
+    await test.service.generate(viewer(), assignableTask().publicId);
+
+    expect(candidateTeamClause(candidateWhere(test))).toBeUndefined();
+  });
+
+  it('keeps recommendation ordering and metrics when the eligible set is unchanged', async () => {
+    const teamBound = harness();
+    const teamless = harness({
+      task: assignableTask({
+        teamId: null,
+        team: null,
+        scope: TaskScope.GLOBAL,
+        completionMode: TaskCompletionMode.DIRECT,
+        createdById: 'admin-db',
+      }),
+    });
+
+    const withTeam = await teamBound.service.generate(
+      viewer(),
+      assignableTask().publicId,
+    );
+    const withoutTeam = await teamless.service.generate(
+      viewer(),
+      assignableTask().publicId,
+    );
+
+    expect(withoutTeam.recommendations).toEqual(withTeam.recommendations);
+    expect(withoutTeam.meta.eligibleCandidates).toBe(
+      withTeam.meta.eligibleCandidates,
     );
   });
 

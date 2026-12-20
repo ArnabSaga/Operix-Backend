@@ -12,6 +12,7 @@ import {
 } from '../../../shared/pagination/pagination.helper.js';
 import type { PaginationInput } from '../../../shared/pagination/pagination.interface.js';
 import type { OperixViewer } from '../../../shared/auth/viewer.interface.js';
+import { ConnectSubscriptionService } from '../../connect/realtime/connect-subscription.service.js';
 import { AccountProvisioningService } from '../account-provisioning.service.js';
 import type {
   SafeUserResponse,
@@ -35,6 +36,7 @@ export class AdminService {
     private readonly prisma: PrismaService,
     private readonly provisioner: AccountProvisioningService,
     private readonly mailService: MailService,
+    private readonly connectSubscriptions: ConnectSubscriptionService,
   ) {}
 
   async createAdmin(
@@ -183,64 +185,81 @@ export class AdminService {
     adminId: string,
     dto: UpdateAdminStatusDto,
   ): Promise<SafeUserResponse> {
-    return runSerializableTransaction(this.prisma, async (tx) => {
-      const admin = await tx.user.findFirst({
-        where: {
-          publicId: adminId,
-          role: UserRole.ADMIN,
-        },
-        select: adminSelect,
-      });
-
-      if (!admin) {
-        throw this.adminNotFound();
-      }
-
-      if (admin.status === dto.status) {
-        return mapSafeUser(admin);
-      }
-
-      if (
-        dto.status === UserStatus.INACTIVE ||
-        dto.status === UserStatus.SUSPENDED
-      ) {
-        const ownedTeamCount = await tx.team.count({
+    const outcome = await runSerializableTransaction(
+      this.prisma,
+      async (tx) => {
+        const admin = await tx.user.findFirst({
           where: {
+            publicId: adminId,
+            role: UserRole.ADMIN,
+          },
+          select: adminSelect,
+        });
+
+        if (!admin) {
+          throw this.adminNotFound();
+        }
+
+        if (admin.status === dto.status) {
+          return {
+            response: mapSafeUser(admin),
             adminId: admin.id,
+            revoked: false,
+          };
+        }
+
+        if (
+          dto.status === UserStatus.INACTIVE ||
+          dto.status === UserStatus.SUSPENDED
+        ) {
+          const ownedTeamCount = await tx.team.count({
+            where: {
+              adminId: admin.id,
+            },
+          });
+
+          if (ownedTeamCount > 0) {
+            throw new AppException(
+              HttpStatus.CONFLICT,
+              USER_MANAGEMENT_ERROR_CODE.ADMIN_HAS_ASSIGNED_TEAMS,
+              'Admin has assigned teams.',
+            );
+          }
+        }
+
+        const updated = await tx.user.update({
+          where: { id: admin.id },
+          data: {
+            status: dto.status,
+          },
+          select: adminSelect,
+        });
+
+        await writeActivity(tx, {
+          actorId: viewer.userId,
+          action: USER_MANAGEMENT_ACTIVITY.ADMIN_STATUS_CHANGED,
+          entityType: 'USER',
+          entityId: admin.id,
+          metadata: {
+            adminId,
+            previousStatus: admin.status,
+            newStatus: dto.status,
           },
         });
 
-        if (ownedTeamCount > 0) {
-          throw new AppException(
-            HttpStatus.CONFLICT,
-            USER_MANAGEMENT_ERROR_CODE.ADMIN_HAS_ASSIGNED_TEAMS,
-            'Admin has assigned teams.',
-          );
-        }
-      }
+        return {
+          response: mapSafeUser(updated),
+          adminId: admin.id,
+          revoked: dto.status !== UserStatus.ACTIVE,
+        };
+      },
+    );
 
-      const updated = await tx.user.update({
-        where: { id: admin.id },
-        data: {
-          status: dto.status,
-        },
-        select: adminSelect,
-      });
+    if (outcome.revoked) {
+      await this.connectSubscriptions.revokeUser(outcome.adminId);
+    }
 
-      await writeActivity(tx, {
-        actorId: viewer.userId,
-        action: USER_MANAGEMENT_ACTIVITY.ADMIN_STATUS_CHANGED,
-        entityType: 'USER',
-        entityId: admin.id,
-        metadata: {
-          adminId,
-          previousStatus: admin.status,
-          newStatus: dto.status,
-        },
-      });
-
-      return mapSafeUser(updated);
-    });
+    return outcome.response;
   }
 
   private adminNotFound(): AppException {

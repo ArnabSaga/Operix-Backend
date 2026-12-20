@@ -47,6 +47,7 @@ describe('Task Member self claim concurrency', () => {
       where: { entityType: 'TASK', entityId: fixture.taskId },
     });
     await prisma.task.delete({ where: { id: fixture.taskId } });
+    await prisma.teamMember.deleteMany({ where: { teamId: fixture.teamId } });
     await prisma.team.delete({ where: { id: fixture.teamId } });
     await prisma.user.deleteMany({
       where: { id: { in: [fixture.adminId, ...fixture.memberIds] } },
@@ -146,7 +147,12 @@ async function createFixture(prisma: PrismaClient): Promise<Fixture> {
     ],
   });
   await prisma.team.create({
-    data: { id: teamId, name: `Self Claim ${prefix}`, adminId },
+    data: {
+      id: teamId,
+      name: `Self Claim ${prefix}`,
+      adminId,
+      members: { create: memberIds.map((memberId) => ({ memberId })) },
+    },
   });
   const task = await prisma.task.create({
     data: {

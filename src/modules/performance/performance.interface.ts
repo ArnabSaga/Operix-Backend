@@ -68,6 +68,8 @@ export interface TeamPerformanceIdentity {
   id: string;
   name: string;
   adminId: string;
+  /** Responsible Admin's display name; read-only addition for the Team KPI band. */
+  adminName: string | null;
   memberCount: number;
   activeMemberCount: number;
 }
@@ -92,5 +94,19 @@ export interface TeamPerformanceResponse {
   team: TeamPerformanceIdentity;
   performance: PerformanceMetrics;
   workload: WorkloadMetrics;
+  metricContext: PerformanceMetricContext;
+}
+
+/**
+ * Complete Team member performance population (UI-KPI-T1).
+ *
+ * Never paginated: the Team KPI page may present a contribution ordering, and an
+ * ordering read off a page is an inference rather than a measurement. The rows
+ * use the same all-time calculator as `/performance/members`, so the Team totals
+ * and the member rows cannot disagree.
+ */
+export interface TeamMemberPerformanceResponse {
+  teamId: string;
+  data: MemberPerformanceSummary[];
   metricContext: PerformanceMetricContext;
 }
