@@ -5,6 +5,7 @@ import { PrismaService } from '../../database/prisma.service.js';
 import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
 import { APP_ERROR_CODE } from '../../shared/errors/app-error-code.constant.js';
 import { AppException } from '../../shared/errors/app.exception.js';
+import type { FileStorageCapabilities } from '../../shared/file-storage/file-storage.interface.js';
 import { FileStorageService } from '../../shared/file-storage/file-storage.service.js';
 import { buildSubmissionScopeWhere } from '../submission/policies/submission-scope.policy.js';
 import { buildTaskArtifactScopeWhere } from '../task/policies/task-scope.policy.js';
@@ -22,6 +23,10 @@ export class FileService {
     private readonly prisma: PrismaService,
     private readonly storage: FileStorageService,
   ) {}
+
+  getCapabilities(): FileStorageCapabilities {
+    return this.storage.getCapabilities();
+  }
 
   async downloadFile(
     viewer: OperixViewer,

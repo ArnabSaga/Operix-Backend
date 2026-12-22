@@ -50,6 +50,7 @@ function createSubmission(
     submittedById: 'member-a',
     submittedBy: null,
     version: 1,
+    editRevision: 0,
     submissionText: 'Completed assigned workload.',
     submittedAt: fixedDate,
     createdAt: fixedDate,
@@ -139,6 +140,9 @@ describe('SubmissionService', () => {
         findFirst: jestApi.fn().mockResolvedValue(null),
         create: jestApi.fn().mockResolvedValue(submission),
       },
+      taskSubmissionRevision: {
+        create: jestApi.fn().mockResolvedValue({}),
+      },
       taskStatusHistory: {
         create: jestApi.fn().mockResolvedValue({ id: 'history-a' }),
       },
@@ -181,6 +185,7 @@ describe('SubmissionService', () => {
         taskId: 'task-a',
         submittedById: 'member-a',
         version: 1,
+        editRevision: 0,
         submissionText: 'Completed assigned workload.',
       },
       select: expect.any(Object) as object,
@@ -252,6 +257,9 @@ describe('SubmissionService', () => {
         findFirst: jestApi.fn().mockResolvedValue(null),
         create: jestApi.fn().mockResolvedValue(submission),
       },
+      taskSubmissionRevision: {
+        create: jestApi.fn().mockResolvedValue({}),
+      },
       taskStatusHistory: {
         create: jestApi.fn().mockResolvedValue({ id: 'history-a' }),
       },
@@ -294,6 +302,7 @@ describe('SubmissionService', () => {
         taskId: 'task-a',
         submittedById: 'admin-a',
         version: 1,
+        editRevision: 0,
         submissionText: 'Upward review report.',
       },
       select: expect.any(Object) as object,
@@ -328,6 +337,9 @@ describe('SubmissionService', () => {
       taskSubmission: {
         findFirst: jestApi.fn().mockResolvedValue(null),
         create: jestApi.fn().mockResolvedValue(submission),
+      },
+      taskSubmissionRevision: {
+        create: jestApi.fn().mockResolvedValue({}),
       },
       taskStatusHistory: {
         create: jestApi.fn().mockResolvedValue({ id: 'history-a' }),
@@ -377,6 +389,9 @@ describe('SubmissionService', () => {
         findFirst: jestApi.fn().mockResolvedValue(null),
         create: jestApi.fn().mockResolvedValue(submission),
       },
+      taskSubmissionRevision: {
+        create: jestApi.fn().mockResolvedValue({}),
+      },
       taskStatusHistory: {
         create: jestApi.fn().mockResolvedValue({ id: 'history-a' }),
       },
@@ -420,6 +435,9 @@ describe('SubmissionService', () => {
       taskSubmission: {
         findFirst: jestApi.fn().mockResolvedValue(null),
         create: jestApi.fn().mockResolvedValue(submission),
+      },
+      taskSubmissionRevision: {
+        create: jestApi.fn().mockResolvedValue({}),
       },
       taskStatusHistory: {
         create: jestApi.fn().mockResolvedValue({ id: 'history-a' }),
@@ -535,6 +553,9 @@ describe('SubmissionService', () => {
         findFirst: jestApi.fn().mockResolvedValue({ version: 1 }),
         create: jestApi.fn().mockResolvedValue(submission),
       },
+      taskSubmissionRevision: {
+        create: jestApi.fn().mockResolvedValue({}),
+      },
       taskStatusHistory: {
         create: jestApi.fn().mockResolvedValue({ id: 'history-a' }),
       },
@@ -575,6 +596,7 @@ describe('SubmissionService', () => {
         taskId: 'task-a',
         submittedById: 'member-a',
         version: 2,
+        editRevision: 0,
         submissionText: 'Revised workload.',
       },
       select: expect.any(Object) as object,

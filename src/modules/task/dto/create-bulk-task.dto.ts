@@ -1,5 +1,7 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsDate,
   IsEnum,
   IsInt,
@@ -12,6 +14,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import {
+  TaskBatchRecipientMode,
   TaskBatchScope,
   TaskPriority,
   TaskRecurrenceFrequency,
@@ -26,7 +29,7 @@ export class CreateBulkTaskRecurrenceDto {
   @IsInt()
   @Min(0)
   @Max(10_080)
-  reminderLeadMinutes?: number;
+  reminderLeadMinutes?: number | null;
 }
 
 export class CreateBulkTaskDto {
@@ -60,6 +63,26 @@ export class CreateBulkTaskDto {
 
   @IsEnum(TaskBatchScope)
   scope!: TaskBatchScope;
+
+  @IsOptional()
+  @IsEnum(TaskBatchRecipientMode)
+  recipientMode?: TaskBatchRecipientMode;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsString({ each: true })
+  @MinLength(1, { each: true })
+  recipientUserIds?: string[];
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MinLength(8)
+  @MaxLength(128)
+  idempotencyKey?: string;
 
   @IsOptional()
   @IsString()

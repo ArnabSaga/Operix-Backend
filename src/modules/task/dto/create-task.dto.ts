@@ -39,12 +39,16 @@ export class CreateTaskRecurrenceDto {
   @IsEnum(TaskRecurrenceFrequency)
   frequency!: TaskRecurrenceFrequency;
 
+  /**
+   * Reminder lead time. Omitted keeps the legacy 1440-minute default; explicit
+   * null disables deadline reminders for this series.
+   */
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @Max(10_080)
-  reminderLeadMinutes?: number;
+  reminderLeadMinutes?: number | null;
 }
 
 export class CreateTaskDistributionDto {

@@ -34,7 +34,11 @@ model User {
   uploadedFiles      FileAsset[]         @relation("UploadedFiles")
   taskSubmissions    TaskSubmission[]    @relation("TaskSubmissions")
   taskSubmissionsEdited TaskSubmission[] @relation("TaskSubmissionLastEditor")
+  taskSubmissionRevisions TaskSubmissionRevision[] @relation("TaskSubmissionRevisionAuthor")
   taskReviews        TaskReview[]        @relation("TaskReviews")
+  taskBatchRecurrenceSelections TaskBatchRecurrenceRecipient[] @relation("TaskBatchRecurrenceSelectedRecipient")
+  adminPromotionRequests AdminPromotionRequest[] @relation("AdminPromotionRequester")
+  adminPromotionReviews AdminPromotionRequest[] @relation("AdminPromotionReviewer")
   activityLogs       ActivityLog[]       @relation("ActivityActor")
 
   receivedNotifications Notification[] @relation("ReceivedNotifications")

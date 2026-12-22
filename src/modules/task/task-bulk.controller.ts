@@ -8,7 +8,10 @@ import { OperixRoleGuard } from '../../shared/auth/operix-role.guard.js';
 import { RequireRoles } from '../../shared/auth/require-roles.decorator.js';
 import { ViewerContextGuard } from '../../shared/auth/viewer-context.guard.js';
 import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
-import { BulkRecipientPreviewQueryDto } from './dto/bulk-recipient-preview-query.dto.js';
+import {
+  BulkRecipientOptionsQueryDto,
+  BulkRecipientPreviewQueryDto,
+} from './dto/bulk-recipient-preview-query.dto.js';
 import { CreateBulkTaskDto } from './dto/create-bulk-task.dto.js';
 import { TaskBulkService } from './task-bulk.service.js';
 
@@ -34,7 +37,19 @@ export class TaskBulkController {
       viewer,
       query.scope,
       query.teamId,
+      query.recipientMode,
+      query.recipientIds,
     );
+  }
+
+  @Get('recipient-options')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  recipientOptions(
+    @CurrentViewer() viewer: OperixViewer,
+    @Query() query: BulkRecipientOptionsQueryDto,
+  ) {
+    return this.taskBulkService.getRecipientOptions(viewer, query);
   }
 
   @Post()

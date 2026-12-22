@@ -33,6 +33,7 @@ import {
   getOccurrenceKey,
 } from '../../shared/time/business-time.js';
 import type { AssignTaskDto } from './dto/assign-task.dto.js';
+import type { CancelTaskDto } from './dto/cancel-task.dto.js';
 import type { CompleteTaskDto } from './dto/complete-task.dto.js';
 import {
   TASK_ASSIGNMENT_STRATEGY,
@@ -48,6 +49,7 @@ import {
 import type {
   PaginatedTaskResponse,
   PaginatedTaskStatusHistoryResponse,
+  SafeTaskCategoryResponse,
   SafeTaskResponse,
 } from './task.interface.js';
 import { mapTaskResponse } from './task.mapper.js';
@@ -150,6 +152,7 @@ export class TaskService {
 
         let recurrenceId: string | null = null;
         let occurrenceKey: string | null = null;
+        let recurrenceReminderLeadMinutes: number | null = null;
         if (dto.recurrence && dto.dueAt && responsible) {
           const anchor = createRecurrenceAnchor(
             dto.dueAt,
@@ -162,6 +165,10 @@ export class TaskService {
             dto.recurrence.frequency,
             anchor,
           );
+          recurrenceReminderLeadMinutes =
+            dto.recurrence.reminderLeadMinutes === null
+              ? null
+              : (dto.recurrence.reminderLeadMinutes ?? 1_440);
           const recurrence = await tx.taskRecurrence.create({
             data: {
               frequency: dto.recurrence.frequency,
@@ -179,7 +186,7 @@ export class TaskService {
               anchorLocalWeekday: anchor.anchorLocalWeekday,
               anchorLocalTime: anchor.anchorLocalTime,
               nextOccurrenceAt,
-              reminderLeadMinutes: dto.recurrence.reminderLeadMinutes ?? 1_440,
+              reminderLeadMinutes: recurrenceReminderLeadMinutes,
               broadcastAll: dto.distribution !== undefined,
               distributionLeadMinutes: dto.distribution?.leadMinutes ?? null,
             },
@@ -251,15 +258,16 @@ export class TaskService {
         });
 
         if (recurrenceId && dto.dueAt) {
-          await tx.taskReminder.create({
-            data: {
-              taskId: task.id,
-              scheduledAt: new Date(
-                dto.dueAt.getTime() -
-                  (dto.recurrence?.reminderLeadMinutes ?? 1_440) * 60_000,
-              ),
-            },
-          });
+          if (recurrenceReminderLeadMinutes !== null) {
+            await tx.taskReminder.create({
+              data: {
+                taskId: task.id,
+                scheduledAt: new Date(
+                  dto.dueAt.getTime() - recurrenceReminderLeadMinutes * 60_000,
+                ),
+              },
+            });
+          }
           await writeActivity(tx, {
             actorId: viewer.userId,
             action: TASK_ACTIVITY.TASK_RECURRENCE_CREATED,
@@ -565,6 +573,154 @@ export class TaskService {
     );
 
     return mapTaskResponse(updated, now);
+  }
+
+  async listTaskCategories(
+    viewer: OperixViewer,
+  ): Promise<SafeTaskCategoryResponse[]> {
+    this.assertCreationRole(viewer);
+    const categories = await this.prisma.taskCategory.findMany({
+      select: {
+        publicId: true,
+        name: true,
+        description: true,
+        isActive: true,
+      },
+      orderBy: [{ isActive: 'desc' }, { name: 'asc' }, { id: 'asc' }],
+    });
+    return categories.map((category) => ({
+      id: category.publicId,
+      name: category.name,
+      description: category.description,
+      isActive: category.isActive,
+    }));
+  }
+
+  /**
+   * Safe, explicit cancellation. Only unstarted pre-execution work with no
+   * submission history can be cancelled; the Task record and its audit history
+   * are preserved. Cancelling one occurrence never pauses the recurrence series
+   * and cancelling one batch child never touches sibling Tasks.
+   */
+  async cancelTask(
+    viewer: OperixViewer,
+    taskId: string,
+    dto: CancelTaskDto,
+  ): Promise<SafeTaskResponse> {
+    const note = normalizeOptionalText(dto.note);
+    const cancelledAt = new Date();
+    const updatedTask = await runSerializableTransaction(
+      this.prisma,
+      async (tx) => {
+        const task = await tx.task.findFirst({
+          where: { AND: [{ publicId: taskId }, buildTaskScopeWhere(viewer)] },
+          select: {
+            ...taskMutationAuthoritySelect,
+            id: true,
+            title: true,
+            status: true,
+            startedAt: true,
+            cancelledAt: true,
+            assignments: {
+              where: { unassignedAt: null },
+              take: 2,
+              select: { responsibleUserId: true },
+            },
+            _count: { select: { submissions: true } },
+          },
+        });
+        if (!task) throw this.taskNotFound();
+        if (!hasTaskMutationAuthority(viewer, task)) throw this.forbidden();
+
+        const cancellable =
+          task.cancelledAt === null &&
+          task._count.submissions === 0 &&
+          (task.status === TaskStatus.PENDING ||
+            (task.status === TaskStatus.ASSIGNED && task.startedAt === null));
+        if (!cancellable) {
+          throw new AppException(
+            HttpStatus.CONFLICT,
+            TASK_ERROR_CODE.TASK_NOT_CANCELLABLE,
+            'Only unstarted Tasks with no submission history can be cancelled.',
+          );
+        }
+
+        const transitioned = await tx.task.updateMany({
+          where: {
+            id: task.id,
+            status: { in: [TaskStatus.PENDING, TaskStatus.ASSIGNED] },
+            startedAt: null,
+            cancelledAt: null,
+          },
+          data: {
+            status: TaskStatus.CANCELLED,
+            cancelledAt,
+          },
+        });
+        if (transitioned.count !== 1) {
+          throw new AppException(
+            HttpStatus.CONFLICT,
+            TASK_ERROR_CODE.TASK_NOT_CANCELLABLE,
+            'Task state changed while cancelling. Refresh and try again.',
+          );
+        }
+
+        await tx.taskReminder.updateMany({
+          where: {
+            taskId: task.id,
+            status: TaskReminderStatus.PENDING,
+          },
+          data: { status: TaskReminderStatus.CANCELLED },
+        });
+        await tx.taskDistribution.updateMany({
+          where: {
+            taskId: task.id,
+            status: TaskDistributionStatus.PENDING,
+          },
+          data: { status: TaskDistributionStatus.CANCELLED },
+        });
+        await tx.taskStatusHistory.create({
+          data: {
+            taskId: task.id,
+            fromStatus: task.status,
+            toStatus: TaskStatus.CANCELLED,
+            changedById: viewer.userId,
+            changedAt: cancelledAt,
+            notes: note ? `Task cancelled: ${note}` : 'Task cancelled.',
+          },
+        });
+        await writeActivity(tx, {
+          actorId: viewer.userId,
+          action: TASK_ACTIVITY.TASK_CANCELLED,
+          entityType: 'TASK',
+          entityId: task.id,
+          ...(note ? { metadata: { note } } : {}),
+        });
+
+        const responsibleId = task.assignments[0]?.responsibleUserId;
+        if (responsibleId && responsibleId !== viewer.userId) {
+          await createNotification(tx, {
+            receiverId: responsibleId,
+            actorId: viewer.userId,
+            type: TASK_NOTIFICATION.TASK_CANCELLED,
+            title: 'Task cancelled',
+            body: `"${task.title}" was cancelled.`,
+            targetType: 'TASK',
+            targetId: task.id,
+          });
+        }
+
+        const updated = await tx.task.findUnique({
+          where: { id: task.id },
+          select: taskSelect,
+        });
+        if (!updated) throw this.taskNotFound();
+        return updated;
+      },
+      { timeoutMs: TASK_ASSIGNMENT_TRANSACTION_TIMEOUT_MS },
+    );
+
+    return mapTaskResponse(updatedTask, cancelledAt);
   }
 
   async getTaskHistory(

@@ -22,6 +22,7 @@ import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
 import { PublicIdPipe } from '../../shared/identity/public-id.pipe.js';
 import { PaginationQueryDto } from '../../shared/pagination/pagination.dto.js';
 import { AssignTaskDto } from './dto/assign-task.dto.js';
+import { CancelTaskDto } from './dto/cancel-task.dto.js';
 import { CreateTaskDto } from './dto/create-task.dto.js';
 import { CompleteTaskDto } from './dto/complete-task.dto.js';
 import { ListTaskQueryDto } from './dto/list-task-query.dto.js';
@@ -59,6 +60,12 @@ export class TaskController {
     return this.taskService.listTasks(viewer, query, 'ORGANIZATION');
   }
 
+  @Get('categories')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  listCategories(@CurrentViewer() viewer: OperixViewer) {
+    return this.taskService.listTaskCategories(viewer);
+  }
+
   @Get(':taskId/history')
   @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
   getTaskHistory(
@@ -92,6 +99,17 @@ export class TaskController {
     @Body() dto: UpdateTaskDto,
   ) {
     return this.taskService.updateTask(viewer, taskId, dto);
+  }
+
+  @Post(':taskId/cancel')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  cancelTask(
+    @CurrentViewer() viewer: OperixViewer,
+    @Param('taskId', PublicIdPipe) taskId: string,
+    @Body() dto: CancelTaskDto,
+  ) {
+    return this.taskService.cancelTask(viewer, taskId, dto);
   }
 
   @Post(':taskId/assignments')

@@ -7,6 +7,7 @@ import configuration from './config/configuration.js';
 import { validateEnvironment } from './config/env.validation.js';
 import { PrismaModule } from './database/prisma.module.js';
 import { ActivityModule } from './modules/activity/activity.module.js';
+import { AdminPromotionModule } from './modules/admin-promotion/admin-promotion.module.js';
 import { AssistantModule } from './modules/assistant/assistant.module.js';
 import { OperixAuthModule } from './modules/auth/auth.module.js';
 import { DashboardModule } from './modules/dashboard/dashboard.module.js';
@@ -60,6 +61,7 @@ const ENV_FILE_PATHS = [
     TodoModule,
     UserManagementModule,
     ProfileModule,
+    AdminPromotionModule,
     TaskModule,
     SubmissionModule,
     NotificationModule,

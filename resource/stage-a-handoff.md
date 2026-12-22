@@ -525,3 +525,86 @@ behavior, verification results and residual limitations.
 See `resource/ai-ops-b1-contract.md` for the API contract and
 `resource/ai-ops-b1-handoff.md` for the implementation, verification details,
 frontend integration notes and residual limitations.
+
+## 22. TASK-WORKFLOW-F1 additive contracts (2026-12-21)
+
+- **Submission editing is author-only and revisioned.** `PATCH
+/api/v1/submissions/:submissionId` accepts `submissionText` plus optional
+  `expectedRevision`; stale edits return `409 CONCURRENT_MODIFICATION`. Only the
+  original author who is currently responsible may edit the latest unreviewed
+  Submission inside the deadline/workflow window; no Super Admin override.
+  `TaskSubmission.editRevision` starts at 0, each text edit increments it and
+  appends an immutable `TaskSubmissionRevision` snapshot (revision 0 is backfilled
+  from currently stored text only). `GET /submissions/:submissionId/revisions`
+  returns history to authorized Submission readers.
+- **Safe cancellation and categories.** `POST /api/v1/tasks/:taskId/cancel`
+  (`CancelTaskDto` optional `note` max 1,000) is role/Team-authorized only for
+  `PENDING` or unstarted `ASSIGNED` Tasks with `_count.submissions === 0`; it
+  atomically cancels pending Task reminders/distributions, writes status history
+  and `TASK_CANCELLED` Activity, and notifies the responsible user when distinct.
+  `GET /api/v1/tasks/categories` serves active/inactive categories to
+  `SUPER_ADMIN`/`ADMIN`.
+- **Flexible bulk targeting and idempotency.** `POST /api/v1/tasks/bulk` adds
+  `recipientMode` (`EVERYONE` default, `TEAM_MEMBERS_ONLY`, `TEAM_ADMINS_ONLY`,
+  `SELECTED_INDIVIDUALS`), `recipientUserIds` (1-200 public UUIDs for selected
+  mode), and optional `idempotencyKey` (8-128 chars; unique per creator). Replays
+  return the original batch response without new Tasks/notifications/mail.
+  `GET /api/v1/tasks/bulk/recipient-options` provides authorized bounded search
+  and `GET /api/v1/tasks/bulk/recipients` accepts `recipientMode`/`recipientIds`.
+  Recurring batches persist `recipientMode` and selected recipients and revalidate
+  each occurrence.
+- **Review queue and storage capability.** `GET /api/v1/reviews/pending` is
+  `ADMIN`/`SUPER_ADMIN` only and returns up to 100 latest unreviewed
+  `SUBMITTED`/`RESUBMITTED` Submissions in live review authority.
+  `GET /api/v1/files/capabilities` returns `enabled`, `maxFiles`,
+  `maxFileSizeBytes`, and `allowedMimeTypes` without provider credentials.
+  Storage provider errors are logged safely without credentials or URLs.
+  Submission review actions remain `APPROVE` and `REQUEST_REVISION` only.
+- **Recurring reminder opt-out.** `task_recurrence.reminderLeadMinutes` is now
+  nullable with no DB default. Create keeps the legacy 1,440-minute default when
+  omitted; explicit `null` persists disabled reminders. Series updates reschedule
+  pending occurrence reminders or cancel them when disabled; sent reminders are
+  untouched.
+- **Member-to-Admin promotion requests.** Additive
+  `AdminPromotionRequest` table/enum plus partial unique index enforcing one
+  `PENDING` request per requester. Routes: `POST /api/v1/admin-promotion-requests`
+  (`MEMBER`, required `reason` up to 2,000, 5/min), `GET .../me` (any active
+  role), `GET ...` and `GET .../:requestId` (`SUPER_ADMIN` only), and
+  `POST .../:requestId/approve|reject` (`SUPER_ADMIN` only, optional `note`/
+  `reason` up to 2,000). Approval uses a serializable transaction with row locks,
+  verifies active Member eligibility, and blocks with
+  `409 ADMIN_PROMOTION_BLOCKED_BY_UNRESOLVED_WORK` and
+  `details.blockers[]` when the requester has active Task assignments, pending
+  Submissions, pending reviewer obligations, active Team recurrences, or active
+  selected-individual batch recurrences. Once safe, it updates role to `ADMIN`,
+  atomically removes the obsolete Member-role `TeamMember` row, preserves
+  historical Task/Team attribution, never assigns Team `adminId` or expands Team
+  access, resolves review notifications, emits result notification and Activity
+  (metadata allowlisted). Rejection leaves role/Team unchanged and allows a
+  future request subject to rate limits; no withdrawal endpoint exists. Promotion
+  delivery is in-app notification only (no email template).
+- **Migrations (additive, verified against disposable PostgreSQL in R1).**
+  `20261221090000_submission_edit_revisions`,
+  `20261221090100_task_recurrence_optional_reminder`,
+  `20261221090200_task_batch_targeting_idempotency`,
+  `20261221090300_admin_promotion_requests`. Review and apply with
+  `pnpm prisma:deploy` only in an approved environment; legacy submission
+  revision-0 rows are backfilled from current text. R1 applied all 30 migrations
+  to a fresh disposable local PostgreSQL 18.1 database and verified an upgrade
+  from a pre-F1 schema with representative legacy rows (revision-0 snapshots for
+  text and NULL submissions, preserved recurrence lead time and new NULL
+  support, `EVERYONE` batch defaults, idempotency uniqueness, partial pending
+  promotion uniqueness). The shared Neon database and `.env.test.local` were
+  never contacted.
+- **Verification:** backend unit **144 suites / 1,356 tests**; backend isolated
+  integration **53 suites / 396 tests** (including 7 new R1 F1 specs covering
+  author-only edits/revisions, review queue, cancellation, bulk targeting/
+  idempotency/recurrence, cron dispatch, file capabilities, and Admin promotion
+  approval/blockers/concurrency/security); sibling frontend unit **230 files /
+  2,268 tests**; backend Prisma validate/generate, typecheck, lint, format
+  check, build, and `git diff --check` pass; frontend typecheck, lint, format
+  check, test, and build pass. R1 Playwright browser verification passed 15
+  flows (125 screenshots, 3 recordings) and 84 viewport/theme matrix checks
+  (7 viewports, light/dark) with zero horizontal overflow violations. Live
+  Cloudinary upload, real SMTP delivery, Vercel cron invocation, and production
+  migration/deployment remain unverified.

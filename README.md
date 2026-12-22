@@ -127,6 +127,7 @@ flowchart TD
 | `user-management`   | Admin and Member account management, status controls, member transfer                                                                  |
 | `team`              | Team ownership, directory, membership, Admin reassignment                                                                              |
 | `profile`           | Self-service read and permitted own-profile update                                                                                     |
+| `admin-promotion`   | Member-to-Admin promotion requests, Super Admin review and atomic role/Team-membership transition                                      |
 | `task`              | Task CRUD, assignment, claim/release, lifecycle, recurrence, GLOBAL distribution, bulk creation, attachments, AI draft/recommendations |
 | `submission`        | Versioned submissions, review decisions, revision flow, evidence attachments, advisory AI review                                       |
 | `todo`              | Owner-private checklist items for Super Admin and Admin users                                                                          |
@@ -141,7 +142,7 @@ flowchart TD
 | `document`          | Scoped document repository and advisory document AI analysis                                                                           |
 | `import`            | Legacy Member and historical Task workbook previews, error reports, controlled imports                                                 |
 | `export`            | Dynamic formula-safe XLSX exports                                                                                                      |
-| `file`              | Authorized proxied file downloads                                                                                                      |
+| `file`              | Authorized proxied file downloads and safe storage capability reporting                                                                |
 | `inventory`         | Categories, items, stock movements, returnable assignments, returns, ledger, summary                                                   |
 | `health`            | Health endpoint                                                                                                                        |
 
@@ -259,20 +260,24 @@ Exceptional terminal state: `CANCELLED`. `OVERDUE` is a derived condition (`dueA
 ### Scopes, recurrence & distribution
 
 - `TEAM` Tasks belong to a Team; `GLOBAL` Tasks are Super Admin-created, `DIRECT` only, and may optionally distribute in-app notifications to active users.
-- Recurring Tasks are `DIRECT` weekly/monthly series with one persisted reminder per occurrence; updates affect future series defaults only.
+- Recurring Tasks are `DIRECT` weekly/monthly series with one persisted reminder per occurrence; `reminderLeadMinutes: null` disables future reminders, omitted values keep the 1,440-minute default on creation, and updates affect future series defaults only.
 - Recurring `GLOBAL` Tasks may create one distribution per occurrence.
 - Member self-claim is opt-in, one-time, unassigned-only, non-recurring, and cleared by administrative assignment.
 - Voluntary release applies only to unstarted `ASSIGNED`, non-recurring, explicit `GLOBAL`/`TEAM` work personally claimed by the current Responsible User.
-- Bulk task creation supports explicit recipient preview and Team/Global scope rules enforced in the creation transaction.
+- Safe cancellation applies only to authorized administrators on `PENDING` or unstarted `ASSIGNED` Tasks with no Submission history; cancellation atomically closes pending reminders/distributions, audits, and notifies the responsible user.
+- Task categories are served by `GET /tasks/categories` for `SUPER_ADMIN`/`ADMIN` create/edit pickers.
+- Bulk task creation supports `EVERYONE`, `TEAM_MEMBERS_ONLY`, `TEAM_ADMINS_ONLY`, and `SELECTED_INDIVIDUALS` recipient modes, explicit recipient preview, optional creator-scoped `idempotencyKey` replay, and Team/Global scope rules enforced in the creation transaction.
 
 ### Submission & review rules
 
-- Submissions are versioned; each submitted attempt is preserved.
+- Submissions are versioned; each submitted attempt is preserved. Submission text edits increment a separate `editRevision` and store immutable revision snapshots, with optional `expectedRevision` optimistic-concurrency checks.
 - `REVIEW_REQUIRED` Tasks move through `SUBMITTED` / `RESUBMITTED` → `UNDER_REVIEW` → `COMPLETED` or `REVISION_REQUIRED`.
-- Review authority: current Team Admin for Team-bound Tasks; named reviewer for Teamless Tasks. Super Admin authority follows the same backend policy.
-- Submission editing is restricted to eligible latest versions, responsible/submitter rules, workflow state, and deadline rules; Super Admin has explicit override behavior where defined by service policy.
-- Submission attachments are immutable evidence tied to a submission version; Task attachments are shared reference files with role/uploader/lifecycle/distribution-window rules.
-- Task and Submission file downloads are proxied through `GET /api/v1/files/:fileId/download`; storage credentials never reach the browser.
+- Review authority: current Team Admin for Team-bound Tasks; named reviewer for Teamless Tasks. Super Admin authority follows the same backend policy. V1 exposes only `APPROVE` and `REQUEST_REVISION`, no `REJECT` review action.
+- `GET /reviews/pending` returns the viewer's authorized pending-review queue (latest unreviewed `SUBMITTED`/`RESUBMITTED` Submissions).
+- Submission editing is author-only in eligible workflow/deadline windows and latest version only; reviewers including Super Admin have no edit override for another user's Submission.
+- Submission attachments follow the same author-only edit policy; Task attachments are shared reference files with role/uploader/lifecycle/distribution-window rules.
+- Task and Submission file downloads are proxied through `GET /api/v1/files/:fileId/download`; `GET /api/v1/files/capabilities` reports safe upload capability without provider credentials when storage is enabled or disabled.
+- Active Members may request promotion to Admin through `/admin-promotion-requests`; Super Admin approval is atomic, blockers protect unresolved work, obsolete Member-role Team membership is removed, and historical attribution and Team access boundaries are preserved.
 
 ### Management Reports
 
@@ -341,26 +346,32 @@ Every route in these tables was checked against its NestJS controller. Better Au
 
 ### Admins, Members & Teams
 
-| Method  | Route                           | Purpose                              | Request / response notes                            |
-| ------- | ------------------------------- | ------------------------------------ | --------------------------------------------------- |
-| `POST`  | `/admins`                       | Create Admin account                 | Validated account DTO; role-scoped.                 |
-| `GET`   | `/admins`                       | List Admins                          | Paginated/filterable; scoped.                       |
-| `GET`   | `/admins/:adminId`              | Get Admin detail                     | Public UUID parameter.                              |
-| `PATCH` | `/admins/:adminId`              | Update Admin profile fields          | Validated DTO.                                      |
-| `PATCH` | `/admins/:adminId/status`       | Change Admin account status          | Status DTO; access enforcement applies immediately. |
-| `POST`  | `/members`                      | Create Member account                | Validated account DTO.                              |
-| `GET`   | `/members`                      | List Members                         | Paginated/filterable; role/Team scoped.             |
-| `GET`   | `/members/:memberId`            | Get Member detail                    | Public UUID parameter.                              |
-| `PATCH` | `/members/:memberId`            | Update Member profile fields         | Validated DTO.                                      |
-| `PATCH` | `/members/:memberId/status`     | Change Member account status         | Status DTO.                                         |
-| `POST`  | `/members/:memberId/transfer`   | Transfer Member to another Team      | Ownership/scope validated by service.               |
-| `POST`  | `/teams`                        | Create Team                          | Team DTO with Admin ownership.                      |
-| `GET`   | `/teams`                        | List Teams                           | Paginated/filterable; scoped.                       |
-| `GET`   | `/teams/directory`              | Scoped Team directory for UI pickers | Used by Teams workspace pagination/filtering.       |
-| `GET`   | `/teams/:teamId`                | Get Team detail                      | Public UUID parameter.                              |
-| `PATCH` | `/teams/:teamId`                | Update Team                          | Validated DTO.                                      |
-| `POST`  | `/teams/:teamId/reassign-admin` | Reassign Team Admin                  | Ownership rules enforced.                           |
-| `POST`  | `/teams/:teamId/members`        | Assign Member to Team                | Membership validation and Team scope update.        |
+| Method  | Route                                          | Purpose                              | Request / response notes                                                                                |
+| ------- | ---------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `POST`  | `/admins`                                      | Create Admin account                 | Validated account DTO; role-scoped.                                                                     |
+| `GET`   | `/admins`                                      | List Admins                          | Paginated/filterable; scoped.                                                                           |
+| `GET`   | `/admins/:adminId`                             | Get Admin detail                     | Public UUID parameter.                                                                                  |
+| `PATCH` | `/admins/:adminId`                             | Update Admin profile fields          | Validated DTO.                                                                                          |
+| `PATCH` | `/admins/:adminId/status`                      | Change Admin account status          | Status DTO; access enforcement applies immediately.                                                     |
+| `POST`  | `/members`                                     | Create Member account                | Validated account DTO.                                                                                  |
+| `GET`   | `/members`                                     | List Members                         | Paginated/filterable; role/Team scoped.                                                                 |
+| `GET`   | `/members/:memberId`                           | Get Member detail                    | Public UUID parameter.                                                                                  |
+| `PATCH` | `/members/:memberId`                           | Update Member profile fields         | Validated DTO.                                                                                          |
+| `PATCH` | `/members/:memberId/status`                    | Change Member account status         | Status DTO.                                                                                             |
+| `POST`  | `/members/:memberId/transfer`                  | Transfer Member to another Team      | Ownership/scope validated by service.                                                                   |
+| `POST`  | `/teams`                                       | Create Team                          | Team DTO with Admin ownership.                                                                          |
+| `GET`   | `/teams`                                       | List Teams                           | Paginated/filterable; scoped.                                                                           |
+| `GET`   | `/teams/directory`                             | Scoped Team directory for UI pickers | Used by Teams workspace pagination/filtering.                                                           |
+| `GET`   | `/teams/:teamId`                               | Get Team detail                      | Public UUID parameter.                                                                                  |
+| `PATCH` | `/teams/:teamId`                               | Update Team                          | Validated DTO.                                                                                          |
+| `POST`  | `/teams/:teamId/reassign-admin`                | Reassign Team Admin                  | Ownership rules enforced.                                                                               |
+| `POST`  | `/teams/:teamId/members`                       | Assign Member to Team                | Membership validation and Team scope update.                                                            |
+| `POST`  | `/admin-promotion-requests`                    | Request Member-to-Admin promotion    | Active `MEMBER`; required `reason` (1-2000), one pending request per requester, no withdrawal endpoint. |
+| `GET`   | `/admin-promotion-requests/me`                 | Read own promotion request status    | Any active role; returns own eligibility/history only.                                                  |
+| `GET`   | `/admin-promotion-requests`                    | List promotion requests              | `SUPER_ADMIN` only; paginated/filterable by status/query.                                               |
+| `GET`   | `/admin-promotion-requests/:requestId`         | Get promotion request detail         | `SUPER_ADMIN` only; public UUID parameter.                                                              |
+| `POST`  | `/admin-promotion-requests/:requestId/approve` | Approve promotion                    | `SUPER_ADMIN` only; optional `note` (�2000); atomic role change, blocker checks, TeamMember cleanup.    |
+| `POST`  | `/admin-promotion-requests/:requestId/reject`  | Reject promotion                     | `SUPER_ADMIN` only; optional `reason` (�2000); role and Team membership unchanged.                      |
 
 ### Tasks, Recurrence & Attachments
 
@@ -371,6 +382,8 @@ Every route in these tables was checked against its NestJS controller. Better Au
 | `GET`    | `/tasks/:taskId`                              | Get Task detail                           | Public UUID parameter.                                                                                                                                                                                                                                                                                                                                                                                          |
 | `GET`    | `/tasks/:taskId/history`                      | Read Task status history                  | Lifecycle audit events.                                                                                                                                                                                                                                                                                                                                                                                         |
 | `PATCH`  | `/tasks/:taskId`                              | Update permitted Task fields              | Validated `UpdateTaskDto`; lifecycle/distribution locks apply.                                                                                                                                                                                                                                                                                                                                                  |
+| `POST`   | `/tasks/:taskId/cancel`                       | Cancel eligible unstarted Task            | `CancelTaskDto`: optional `note` (max 1000); `PENDING` or unstarted `ASSIGNED` only, no Submission history; cancels pending reminders/distributions and notifies responsible.                                                                                                                                                                                                                                   |
+| `GET`    | `/tasks/categories`                           | List Task categories                      | `SUPER_ADMIN`/`ADMIN`; ordered active/inactive categories for create/edit pickers.                                                                                                                                                                                                                                                                                                                              |
 | `POST`   | `/tasks/:taskId/assignments`                  | Assign/reassign Responsible User          | `AssignTaskDto`: `responsibleUserId`, optional `note` (≤1000). Eligibility and workload validated.                                                                                                                                                                                                                                                                                                              |
 | `PATCH`  | `/tasks/:taskId/self-claim`                   | Toggle opt-in self-claim                  | `UpdateTaskSelfClaimDto`: `{ enabled: boolean }`; Owner/Super Admin authority; pending/unassigned/non-recurring only.                                                                                                                                                                                                                                                                                           |
 | `POST`   | `/tasks/:taskId/claim`                        | Claim eligible unassigned Task            | Member/eligible Admin rules; one-time, non-recurring, unassigned only.                                                                                                                                                                                                                                                                                                                                          |
@@ -381,26 +394,30 @@ Every route in these tables was checked against its NestJS controller. Better Au
 | `POST`   | `/tasks/:taskId/distribution/cancel`          | Cancel pending GLOBAL distribution        | Super Admin controlled.                                                                                                                                                                                                                                                                                                                                                                                         |
 | `GET`    | `/task-recurrences/:recurrenceId`             | Read recurring series                     | Public UUID parameter.                                                                                                                                                                                                                                                                                                                                                                                          |
 | `GET`    | `/task-recurrences/:recurrenceId/occurrences` | List series occurrences                   | Paginated occurrence list.                                                                                                                                                                                                                                                                                                                                                                                      |
-| `PATCH`  | `/task-recurrences/:recurrenceId`             | Update future series defaults             | Future-only changes; does not rewrite past occurrences.                                                                                                                                                                                                                                                                                                                                                         |
-| `GET`    | `/tasks/bulk/recipients`                      | Preview eligible bulk recipients          | Query DTO for bulk creation preview.                                                                                                                                                                                                                                                                                                                                                                            |
-| `POST`   | `/tasks/bulk`                                 | Create bulk Tasks                         | `CreateBulkTaskDto`; scope/recipient validation inside creation transaction.                                                                                                                                                                                                                                                                                                                                    |
+| `PATCH`  | `/task-recurrences/:recurrenceId`             | Update future series defaults             | Future-only changes; does not rewrite past occurrences. `reminderLeadMinutes: null` disables future reminders and cancels pending occurrence reminders; omitted keeps legacy default on creation.                                                                                                                                                                                                               |
+| `GET`    | `/tasks/bulk/recipients`                      | Preview eligible bulk recipients          | Query DTO for bulk creation preview, including `recipientMode` and comma-separated `recipientIds`.                                                                                                                                                                                                                                                                                                              |
+| `GET`    | `/tasks/bulk/recipient-options`               | Search eligible selected recipients       | `SUPER_ADMIN`/`ADMIN`; authorized bounded directory search by scope/Team and optional `q`.                                                                                                                                                                                                                                                                                                                      |
+| `POST`   | `/tasks/bulk`                                 | Create bulk Tasks                         | `CreateBulkTaskDto`; `recipientMode` (`EVERYONE`/`TEAM_MEMBERS_ONLY`/`TEAM_ADMINS_ONLY`/`SELECTED_INDIVIDUALS`), optional `recipientUserIds` for selected mode, optional creator-scoped `idempotencyKey` replay; scope/recipient validation inside creation transaction.                                                                                                                                        |
 | `POST`   | `/tasks/:taskId/attachments`                  | Upload Task reference attachment          | `multipart/form-data`; type/OOXML validation, lifecycle/uploader/distribution rules, attachment limits.                                                                                                                                                                                                                                                                                                         |
 | `GET`    | `/tasks/:taskId/attachments`                  | List Task attachments                     | Scoped metadata list.                                                                                                                                                                                                                                                                                                                                                                                           |
 | `DELETE` | `/tasks/:taskId/attachments/:attachmentId`    | Delete eligible Task attachment           | Uploader/role/lifecycle/distribution rules apply.                                                                                                                                                                                                                                                                                                                                                               |
 
 ### Submissions, Reviews & Files
 
-| Method   | Route                                            | Purpose                             | Request / response notes                                                                                                                                |
-| -------- | ------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST`   | `/tasks/:taskId/submissions`                     | Submit or resubmit work             | `CreateSubmissionDto`: `submissionText` (non-empty trimmed string). Creates immutable version; responsible user and `REVIEW_REQUIRED` rules.            |
-| `GET`    | `/tasks/:taskId/submissions`                     | List Task submissions               | Ordered submission history.                                                                                                                             |
-| `GET`    | `/submissions/:submissionId`                     | Get submission detail               | Public UUID parameter.                                                                                                                                  |
-| `PATCH`  | `/submissions/:submissionId`                     | Edit permitted submission fields    | `UpdateSubmissionDto`; latest/eligible submitter/deadline/workflow rules apply.                                                                         |
-| `POST`   | `/submissions/:submissionId/reviews`             | Review submission                   | `CreateReviewDto`: `action` (`TaskReviewAction`), optional `feedback` (required for `REQUEST_REVISION` when applicable). Creates review/status history. |
-| `GET`    | `/submissions/:submissionId/attachments`         | List submission evidence            | Scoped metadata list.                                                                                                                                   |
-| `POST`   | `/submissions/:submissionId/attachments`         | Upload submission evidence          | `multipart/form-data`; immutable submission-version evidence.                                                                                           |
-| `DELETE` | `/submissions/:submissionId/attachments/:fileId` | Delete eligible submission evidence | Ownership/version rules apply.                                                                                                                          |
-| `GET`    | `/files/:fileId/download`                        | Proxied authorized file download    | Binary stream; storage credentials stay server-side.                                                                                                    |
+| Method   | Route                                            | Purpose                             | Request / response notes                                                                                                                                                            |
+| -------- | ------------------------------------------------ | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST`   | `/tasks/:taskId/submissions`                     | Submit or resubmit work             | `CreateSubmissionDto`: `submissionText` (non-empty trimmed string). Creates immutable version; responsible user and `REVIEW_REQUIRED` rules.                                        |
+| `GET`    | `/tasks/:taskId/submissions`                     | List Task submissions               | Ordered submission history.                                                                                                                                                         |
+| `GET`    | `/submissions/:submissionId`                     | Get submission detail               | Public UUID parameter.                                                                                                                                                              |
+| `PATCH`  | `/submissions/:submissionId`                     | Edit permitted submission text      | `UpdateSubmissionDto`: `submissionText` (1-12000), optional `expectedRevision`; author-only latest/deadline/workflow rules apply; stale edit returns `409 CONCURRENT_MODIFICATION`. |
+| `GET`    | `/submissions/:submissionId/revisions`           | List submission text revisions      | Authorized readers; returns immutable revision snapshots (revision 0 is initial/deterministic backfill).                                                                            |
+| `POST`   | `/submissions/:submissionId/reviews`             | Review submission                   | `CreateReviewDto`: `action` (`APPROVE`/`REQUEST_REVISION`), optional `feedback` (required for `REQUEST_REVISION` when applicable). Creates review/status history.                   |
+| `GET`    | `/reviews/pending`                               | List authorized pending reviews     | `SUPER_ADMIN`/`ADMIN`; up to 100 latest unreviewed `SUBMITTED`/`RESUBMITTED` Submissions in live review authority.                                                                  |
+| `GET`    | `/submissions/:submissionId/attachments`         | List submission evidence            | Scoped metadata list.                                                                                                                                                               |
+| `POST`   | `/submissions/:submissionId/attachments`         | Upload submission evidence          | `multipart/form-data`; author-only editable-window policy, limits, and validation.                                                                                                  |
+| `DELETE` | `/submissions/:submissionId/attachments/:fileId` | Delete eligible submission evidence | Author-only editable-window policy applies.                                                                                                                                         |
+| `GET`    | `/files/capabilities`                            | Read file storage capabilities      | Returns `enabled`, `maxFiles`, `maxFileSizeBytes`, `allowedMimeTypes`; never exposes provider credentials.                                                                          |
+| `GET`    | `/files/:fileId/download`                        | Proxied authorized file download    | Binary stream; storage credentials stay server-side.                                                                                                                                |
 
 ### Todos
 
@@ -548,10 +565,10 @@ Every route in these tables was checked against its NestJS controller. Better Au
 
 ### Internal Automation
 
-| Method | Route                                 | Purpose                                                                    | Request / response notes                                                     |
-| ------ | ------------------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `GET`  | `/internal/cron/task-automation`      | Task reminders, recurrence reconciliation, due GLOBAL distribution fan-out | `Authorization: Bearer <CRON_SECRET>`; `vercel.json` schedules `0 0 * * *`.  |
-| `GET`  | `/internal/cron/registration-cleanup` | Clean up stale registration requests                                       | `Authorization: Bearer <CRON_SECRET>`; `vercel.json` schedules `15 0 * * *`. |
+| Method | Route                                 | Purpose                                                                    | Request / response notes                                                                                                                                                    |
+| ------ | ------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`  | `/internal/cron/task-automation`      | Task reminders, recurrence reconciliation, due GLOBAL distribution fan-out | `Authorization: Bearer <CRON_SECRET>`; `vercel.json` schedules `0 0 * * *` (daily cadence bounds reminder lead-time precision unless a more frequent scheduler invokes it). |
+| `GET`  | `/internal/cron/registration-cleanup` | Clean up stale registration requests                                       | `Authorization: Bearer <CRON_SECRET>`; `vercel.json` schedules `15 0 * * *`.                                                                                                |
 
 ---
 
@@ -624,8 +641,8 @@ prisma/
 │   ├── auth.prisma            # User, Session, Account, Verification
 │   ├── organization.prisma    # Team, TeamMember
 │   ├── registration.prisma    # RegistrationRequest, RegistrationThrottleBucket
-│   ├── task.prisma            # Task, TaskAssignment, TaskRecurrence, TaskDistribution, TaskReminder, TaskStatusHistory, TaskBatch, TaskCategory
-│   ├── submission.prisma      # TaskSubmission, TaskReview
+│   ├── task.prisma            # Task, TaskAssignment, TaskRecurrence, TaskDistribution, TaskReminder, TaskStatusHistory, TaskBatch, TaskBatchRecurrenceRecipient, TaskCategory
+│   ├── submission.prisma      # TaskSubmission, TaskSubmissionRevision, TaskReview
 │   ├── file.prisma            # FileAsset, TaskAttachment, SubmissionAttachment
 │   ├── management-report.prisma # ManagementReport, ManagementReportVersion, ManagementReportReview
 │   ├── kpi.prisma             # KpiObjective, KpiObjectiveTask, KpiTarget
@@ -671,6 +688,10 @@ erDiagram
   User ||--o{ Notification : receives
   User ||--o{ TodoItem : owns
   User ||--o{ RegistrationRequest : reviewed_by
+  User ||--o{ AdminPromotionRequest : requests
+  User ||--o{ TaskSubmissionRevision : authors
+  TaskSubmission ||--o{ TaskSubmissionRevision : revisions
+  TaskBatchRecurrence ||--o{ TaskBatchRecurrenceRecipient : selected
   Team ||--o{ KpiObjective : targets
   KpiObjective ||--o{ KpiObjectiveTask : includes
 ```
@@ -956,7 +977,8 @@ tests/
 - **Cron:** `vercel.json` defines schedules for `/api/v1/internal/cron/task-automation` and `/api/v1/internal/cron/registration-cleanup`; adapt to your scheduler if not using Vercel Cron and protect with `CRON_SECRET`.
 - **Real-time limitation:** Connect Socket.IO is **single-instance only** in V1. It requires a long-lived Node process; multi-instance fan-out would require an approved shared adapter/bus and is not included.
 - **Feature flags:** SMTP, Cloudinary file storage, and AI are disabled by default and fail safely when unconfigured.
-- **Migrations:** production uses `prisma:deploy` only (forward-only, no reset); always back up and review migration risk before shared-environment deployment.
+- **Migrations:** production uses `prisma:deploy` only (forward-only, no reset); always back up and review migration risk before shared-environment deployment. TASK-WORKFLOW-F1 adds four additive migrations (`20261221090000` through `20261221090300`): submission edit revisions with legacy revision-0 backfill, nullable recurrence reminder default, bulk recipient targeting/idempotency, and admin promotion requests. No default is dropped from existing data and no existing row is deleted.
+- **Delivery cadence and optional channels:** task reminders/recurrence automation is scheduled daily by `vercel.json` (`0 0 * * *`), so reminder precision is bounded by that cadence unless an external scheduler calls `/internal/cron/task-automation` more frequently. In-app notifications are the required delivery contract; SMTP remains best effort and file uploads require `FILE_STORAGE_ENABLED=true` with valid Cloudinary credentials. Promotion requests emit in-app notifications only.
 
 ---
 
@@ -1052,8 +1074,9 @@ Operix-Backend/
 
 - Better Auth sessions, viewer context, registration approval, RBAC, Team scope
 - Admin, Member, Team, and profile management
-- Task lifecycle, assignment, self-claim, release, recurrence, GLOBAL distribution, bulk tasks, attachments
-- Versioned submissions, reviews, revision flow, submission evidence, proxied downloads
+- Task lifecycle, categories, safe cancellation, assignment, self-claim, release, recurrence, GLOBAL distribution, flexible bulk targeting/idempotency, attachments
+- Versioned submissions, author-only editable revisions, pending review queue, reviews, revision flow, evidence attachments, capability reporting, proxied downloads
+- Member-to-Admin promotion requests and Super Admin approvals with blocker checks
 - Private Admin/Super Admin Todos
 - Activity and Notifications
 - Performance, Dashboard, KPI workspace, and Management Reports

@@ -1,0 +1,21 @@
+model AdminPromotionRequest {
+  id            String                      @id @default(cuid())
+  publicId      String                      @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  requesterId   String
+  requestedRole UserRole                    @default(ADMIN)
+  reason        String
+  status        AdminPromotionRequestStatus @default(PENDING)
+  reviewerId    String?
+  reviewReason  String?
+  decisionAt    DateTime?
+  createdAt     DateTime                    @default(now())
+  updatedAt     DateTime                    @updatedAt
+
+  requester User  @relation("AdminPromotionRequester", fields: [requesterId], references: [id], onDelete: Restrict)
+  reviewer  User? @relation("AdminPromotionReviewer", fields: [reviewerId], references: [id], onDelete: SetNull)
+
+  @@index([requesterId, status])
+  @@index([status, createdAt])
+  @@index([reviewerId])
+  @@map("admin_promotion_request")
+}

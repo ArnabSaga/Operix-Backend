@@ -16,6 +16,7 @@ export const submissionSelect = {
     },
   },
   version: true,
+  editRevision: true,
   submissionText: true,
   submittedAt: true,
   createdAt: true,
