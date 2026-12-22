@@ -16,3 +16,10 @@ export const safeAttachmentSelect = {
     select: safeFileSelect,
   },
 } as const;
+
+export const safeSubmissionAttachmentSelect = {
+  id: true,
+  file: {
+    select: safeFileSelect,
+  },
+} as const;

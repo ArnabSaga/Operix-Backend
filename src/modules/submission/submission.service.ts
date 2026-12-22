@@ -23,7 +23,7 @@ import {
 import type { PaginationInput } from '../../shared/pagination/pagination.interface.js';
 import { TASK_ERROR_CODE } from '../task/task.constant.js';
 import { mapSubmissionAttachmentResponse } from '../file/file.mapper.js';
-import { safeAttachmentSelect } from '../file/file.select.js';
+import { safeSubmissionAttachmentSelect } from '../file/file.select.js';
 import type { SafeSubmissionAttachmentResponse } from '../file/file.interface.js';
 import type { CreateSubmissionDto } from './dto/create-submission.dto.js';
 import type { UpdateSubmissionDto } from './dto/update-submission.dto.js';
@@ -518,7 +518,7 @@ export class SubmissionService {
                 submissionId: editable.id,
                 fileId: fileAsset.id,
               },
-              select: safeAttachmentSelect,
+              select: safeSubmissionAttachmentSelect,
             });
             attachments.push(mapSubmissionAttachmentResponse(attachment));
           }
@@ -658,7 +658,7 @@ export class SubmissionService {
       where: {
         submissionId: submission.id,
       },
-      select: safeAttachmentSelect,
+      select: safeSubmissionAttachmentSelect,
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
 
