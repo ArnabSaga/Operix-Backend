@@ -108,6 +108,17 @@ export async function resolvePublicReference(
           })
         )?.publicId ?? null
       );
+    case 'ADMIN_PROMOTION_REQUEST':
+    case 'ADMIN_PROMOTION_RESULT':
+      if (!canResolve('adminPromotionRequest')) return null;
+      return (
+        (
+          await tx.adminPromotionRequest.findUnique({
+            where: { id: databaseId },
+            select: { publicId: true },
+          })
+        )?.publicId ?? null
+      );
     case 'TASK_RECURRENCE':
       if (!canResolve('taskRecurrence')) return null;
       return (

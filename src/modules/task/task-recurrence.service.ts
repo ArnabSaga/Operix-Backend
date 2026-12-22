@@ -4,6 +4,7 @@ import { Prisma } from '../../../generated/prisma/client.js';
 import {
   TaskCompletionMode,
   TaskRecurrenceBlockedReason,
+  TaskReminderStatus,
   TaskStatus,
   TaskScope,
   UserRole,
@@ -146,6 +147,7 @@ export class TaskRecurrenceService {
           createdById: true,
           isActive: true,
           frequency: true,
+          reminderLeadMinutes: true,
           anchorDueAt: true,
           anchorLocalDay: true,
           anchorLocalWeekday: true,
@@ -218,6 +220,9 @@ export class TaskRecurrenceService {
         responsibleUserId !== undefined ||
         isResuming ||
         dto.distributionLeadMinutes !== undefined;
+      const reminderChanged =
+        dto.reminderLeadMinutes !== undefined &&
+        dto.reminderLeadMinutes !== existing.reminderLeadMinutes;
       const updated = await tx.taskRecurrence.update({
         where: { id: existing.id },
         data: {
@@ -246,6 +251,13 @@ export class TaskRecurrenceService {
         },
         select: recurrenceSelect,
       });
+      if (reminderChanged) {
+        await this.syncOccurrenceReminders(
+          tx,
+          existing.id,
+          dto.reminderLeadMinutes ?? null,
+        );
+      }
       const action = isResuming
         ? TASK_ACTIVITY.TASK_RECURRENCE_RESUMED
         : dto.isActive === false && existing.isActive
@@ -259,6 +271,67 @@ export class TaskRecurrenceService {
       });
       return this.mapRecurrence(updated);
     });
+  }
+
+  /**
+   * Applies a recurrence reminder setting change to already-generated open
+   * occurrences. Disabling cancels each pending reminder; enabling updates or
+   * recreates pending reminders for non-terminal tasks with a due date. Sent
+   * reminders are never resent or rewritten.
+   */
+  private async syncOccurrenceReminders(
+    tx: PrismaTransactionClient,
+    recurrenceId: string,
+    reminderLeadMinutes: number | null,
+  ): Promise<void> {
+    const tasks = await tx.task.findMany({
+      where: {
+        recurrenceId,
+        status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+        dueAt: { not: null },
+      },
+      select: {
+        id: true,
+        dueAt: true,
+        reminder: { select: { id: true, status: true } },
+      },
+    });
+    const now = new Date();
+    for (const task of tasks) {
+      if (task.dueAt === null) continue;
+      if (reminderLeadMinutes === null) {
+        if (task.reminder?.status === TaskReminderStatus.PENDING) {
+          await tx.taskReminder.update({
+            where: { taskId: task.id },
+            data: { status: TaskReminderStatus.CANCELLED },
+          });
+        }
+        continue;
+      }
+      const scheduledAt = new Date(
+        task.dueAt.getTime() - reminderLeadMinutes * 60_000,
+      );
+      if (!task.reminder) {
+        await tx.taskReminder.create({
+          data: { taskId: task.id, scheduledAt },
+        });
+        continue;
+      }
+      if (task.reminder.status === TaskReminderStatus.PENDING) {
+        await tx.taskReminder.update({
+          where: { taskId: task.id },
+          data: { scheduledAt },
+        });
+      } else if (
+        task.reminder.status === TaskReminderStatus.CANCELLED &&
+        task.dueAt > now
+      ) {
+        await tx.taskReminder.update({
+          where: { taskId: task.id },
+          data: { scheduledAt, status: TaskReminderStatus.PENDING },
+        });
+      }
+    }
   }
 
   async reconcileDueRecurrences(now: Date): Promise<{
@@ -402,13 +475,18 @@ export class TaskRecurrenceService {
                   assignedById: recurrence.createdById,
                 },
               },
-              reminder: {
-                create: {
-                  scheduledAt: new Date(
-                    dueAt.getTime() - recurrence.reminderLeadMinutes * 60_000,
-                  ),
-                },
-              },
+              ...(recurrence.reminderLeadMinutes !== null
+                ? {
+                    reminder: {
+                      create: {
+                        scheduledAt: new Date(
+                          dueAt.getTime() -
+                            recurrence.reminderLeadMinutes * 60_000,
+                        ),
+                      },
+                    },
+                  }
+                : {}),
               ...(recurrence.broadcastAll &&
               recurrence.distributionLeadMinutes !== null
                 ? {

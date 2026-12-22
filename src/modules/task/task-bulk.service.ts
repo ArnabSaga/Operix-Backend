@@ -2,6 +2,7 @@ import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '../../../generated/prisma/client.js';
 import {
+  TaskBatchRecipientMode,
   TaskBatchScope,
   TaskCompletionMode,
   TaskPriority,
@@ -19,6 +20,7 @@ import { runSerializableTransaction } from '../../shared/database/serializable-t
 import type { PrismaTransactionClient } from '../../shared/database/transaction-client.type.js';
 import { APP_ERROR_CODE } from '../../shared/errors/app-error-code.constant.js';
 import { AppException } from '../../shared/errors/app.exception.js';
+import { isPublicId } from '../../shared/identity/public-id.pipe.js';
 import type { TaskAssignedEmailInput } from '../../shared/mail/mail.interface.js';
 import { MailService } from '../../shared/mail/mail.service.js';
 import { createNotification } from '../../shared/notification/notification-write.js';
@@ -27,6 +29,7 @@ import {
   getNextOccurrence,
   getOccurrenceKey,
 } from '../../shared/time/business-time.js';
+import type { BulkRecipientOptionsQueryDto } from './dto/bulk-recipient-preview-query.dto.js';
 import type { CreateBulkTaskDto } from './dto/create-bulk-task.dto.js';
 import {
   TASK_ACTIVITY,
@@ -34,6 +37,8 @@ import {
   TASK_NOTIFICATION,
 } from './task.constant.js';
 import type {
+  BulkRecipientOption,
+  BulkRecipientPreviewPerson,
   BulkRecipientPreviewResponse,
   BulkTaskResponse,
 } from './task.interface.js';
@@ -57,10 +62,13 @@ import { generateTaskReferenceCode } from './task-reference.js';
 const BULK_TASK_TRANSACTION_TIMEOUT_MS = 60_000;
 const BULK_RECURRENCE_BATCH_SIZE = 25;
 const BULK_REVIEWER_LIMIT = 10;
+const BULK_RECIPIENT_PREVIEW_LIMIT = 100;
+const BULK_RECIPIENT_INVALID_DETAIL_LIMIT = 50;
 
 interface BulkTemplate {
   createdById: string;
   scope: TaskBatchScope;
+  recipientMode: TaskBatchRecipientMode;
   teamId: string | null;
   categoryId: string | null;
   title: string;
@@ -98,109 +106,158 @@ export class TaskBulkService {
       );
     }
     this.assertScope(dto.scope, dto.teamId);
+    const { recipientMode, selectedPublicIds } =
+      this.resolveRecipientModeInput(dto);
+    const idempotencyKey = dto.idempotencyKey ?? null;
 
-    const result = await runSerializableTransaction(
-      this.prisma,
-      async (tx) => {
-        // The request snapshot is never the authority for creation: re-read the
-        // actor and revalidate Team administration inside the transaction.
-        const actor = await this.resolveCreationActor(tx, viewer);
-        this.assertScopeAuthority(actor.role, dto.scope);
-        if (dto.recurrence && actor.role !== UserRole.SUPER_ADMIN) {
-          throw this.forbidden(
-            'Recurring Everyone batches are not available for Team Admins.',
+    let result: { response: BulkTaskResponse; mails: TaskAssignedEmailInput[] };
+    try {
+      result = await runSerializableTransaction(
+        this.prisma,
+        async (tx) => {
+          // The request snapshot is never the authority for creation: re-read the
+          // actor and revalidate Team administration inside the transaction.
+          const actor = await this.resolveCreationActor(tx, viewer);
+          this.assertScopeAuthority(actor.role, dto.scope);
+          if (dto.recurrence && actor.role !== UserRole.SUPER_ADMIN) {
+            throw this.forbidden(
+              'Recurring bulk batches are not available for Team Admins.',
+            );
+          }
+
+          if (idempotencyKey) {
+            const replay = await this.findIdempotentReplay(
+              tx,
+              actor.id,
+              idempotencyKey,
+            );
+            if (replay) {
+              return { response: replay, mails: [] };
+            }
+          }
+
+          const team = await this.resolveAuthorizedTeam(
+            tx,
+            actor,
+            dto.scope,
+            dto.teamId,
           );
-        }
-
-        const team = await this.resolveAuthorizedTeam(
-          tx,
-          actor,
-          dto.scope,
-          dto.teamId,
-        );
-        const teamId = team?.id ?? null;
-        const recipients = await this.resolveRecipients(tx, dto.scope, teamId);
-        const reviewerPlan = await this.resolveReviewerPlan(
-          tx,
-          actor,
-          dto.scope,
-          recipients,
-        );
-        assertBulkRecipientsEligible(
-          dto.scope,
-          evaluateBulkRecipients(dto.scope, recipients, reviewerPlan.blockers),
-          dto.scope === TaskBatchScope.TEAM ? (dto.teamId ?? null) : null,
-        );
-        // Locking the actor and every selected reviewer serializes this batch
-        // against concurrent deactivation, so the statuses validated above are
-        // still valid at write time.
-        await this.lockAndValidateReviewers(tx, {
-          actorId: actor.id,
-          reviewers: reviewerPlan.reviewers.map((reviewer) => reviewer.id),
-          scope: dto.scope,
-          recipients,
-          plan: reviewerPlan,
-          teamPublicId:
+          const teamId = team?.id ?? null;
+          const recipients = await this.resolveRecipients(
+            tx,
+            dto.scope,
+            teamId,
+            recipientMode,
+            selectedPublicIds,
+          );
+          const reviewerPlan = await this.resolveReviewerPlan(
+            tx,
+            actor,
+            dto.scope,
+            recipients,
+          );
+          assertBulkRecipientsEligible(
+            dto.scope,
+            evaluateBulkRecipients(
+              dto.scope,
+              recipients,
+              reviewerPlan.blockers,
+            ),
             dto.scope === TaskBatchScope.TEAM ? (dto.teamId ?? null) : null,
-        });
-
-        const categoryId = await this.resolveCategoryId(tx, dto.categoryId);
-        const template: BulkTemplate = {
-          createdById: actor.id,
-          scope: dto.scope,
-          teamId,
-          categoryId,
-          title: dto.title,
-          description: dto.description ?? null,
-          remarks: dto.remarks ?? null,
-          priority: dto.priority ?? TaskPriority.MEDIUM,
-          reminderLeadMinutes: dto.recurrence?.reminderLeadMinutes ?? null,
-        };
-
-        let recurrenceId: string | null = null;
-        let occurrenceKey: string | null = null;
-        if (dto.recurrence) {
-          const anchor = createRecurrenceAnchor(
-            dto.dueAt,
-            this.businessTimezone,
-            dto.recurrence.frequency,
           );
-          const nextOccurrenceAt = getNextOccurrence(
-            dto.dueAt,
-            this.businessTimezone,
-            dto.recurrence.frequency,
-            anchor,
-          );
-          const recurrence = await tx.taskBatchRecurrence.create({
-            data: {
-              ...template,
-              frequency: dto.recurrence.frequency,
-              anchorDueAt: dto.dueAt,
-              ...anchor,
-              nextOccurrenceAt,
-            },
-            select: { id: true },
+          // Locking the actor and every selected reviewer serializes this batch
+          // against concurrent deactivation, so the statuses validated above are
+          // still valid at write time.
+          await this.lockAndValidateReviewers(tx, {
+            actorId: actor.id,
+            reviewers: reviewerPlan.reviewers.map((reviewer) => reviewer.id),
+            scope: dto.scope,
+            recipients,
+            plan: reviewerPlan,
+            teamPublicId:
+              dto.scope === TaskBatchScope.TEAM ? (dto.teamId ?? null) : null,
           });
-          recurrenceId = recurrence.id;
-          occurrenceKey = getOccurrenceKey(dto.dueAt, this.businessTimezone);
-        }
 
-        const materialized = await this.materializeBatch(tx, {
-          template,
-          dueAt: dto.dueAt,
-          recipients,
-          reviewerAssignments: reviewerPlan.assignments,
-          recurrenceId,
-          occurrenceKey,
-        });
+          const categoryId = await this.resolveCategoryId(tx, dto.categoryId);
+          const template: BulkTemplate = {
+            createdById: actor.id,
+            scope: dto.scope,
+            recipientMode,
+            teamId,
+            categoryId,
+            title: dto.title,
+            description: dto.description ?? null,
+            remarks: dto.remarks ?? null,
+            priority: dto.priority ?? TaskPriority.MEDIUM,
+            reminderLeadMinutes: dto.recurrence?.reminderLeadMinutes ?? null,
+          };
 
-        return {
-          response: this.toResponse(materialized.batchPublicId, recipients),
-          mails: materialized.mails,
-        };
-      },
-      { timeoutMs: BULK_TASK_TRANSACTION_TIMEOUT_MS },
-    );
+          let recurrenceId: string | null = null;
+          let occurrenceKey: string | null = null;
+          if (dto.recurrence) {
+            const anchor = createRecurrenceAnchor(
+              dto.dueAt,
+              this.businessTimezone,
+              dto.recurrence.frequency,
+            );
+            const nextOccurrenceAt = getNextOccurrence(
+              dto.dueAt,
+              this.businessTimezone,
+              dto.recurrence.frequency,
+              anchor,
+            );
+            const recurrence = await tx.taskBatchRecurrence.create({
+              data: {
+                ...template,
+                frequency: dto.recurrence.frequency,
+                anchorDueAt: dto.dueAt,
+                ...anchor,
+                nextOccurrenceAt,
+                ...(recipientMode ===
+                TaskBatchRecipientMode.SELECTED_INDIVIDUALS
+                  ? {
+                      selectedRecipients: {
+                        create: recipients.map((recipient) => ({
+                          userId: recipient.id,
+                        })),
+                      },
+                    }
+                  : {}),
+              },
+              select: { id: true },
+            });
+            recurrenceId = recurrence.id;
+            occurrenceKey = getOccurrenceKey(dto.dueAt, this.businessTimezone);
+          }
+
+          const materialized = await this.materializeBatch(tx, {
+            template,
+            dueAt: dto.dueAt,
+            recipients,
+            reviewerAssignments: reviewerPlan.assignments,
+            recurrenceId,
+            occurrenceKey,
+            idempotencyKey,
+          });
+
+          return {
+            response: this.toResponse(materialized.batchPublicId, recipients),
+            mails: materialized.mails,
+          };
+        },
+        { timeoutMs: BULK_TASK_TRANSACTION_TIMEOUT_MS },
+      );
+    } catch (error) {
+      if (idempotencyKey && isUniqueConstraintError(error)) {
+        const replay = await this.findIdempotentReplay(
+          this.prisma,
+          viewer.userId,
+          idempotencyKey,
+        );
+        if (replay) return replay;
+      }
+      throw error;
+    }
 
     await this.sendAssignmentMails(result.mails);
     return result.response;
@@ -218,27 +275,42 @@ export class TaskBulkService {
     viewer: OperixViewer,
     scope: TaskBatchScope,
     teamPublicId?: string,
+    recipientModeInput?: TaskBatchRecipientMode,
+    selectedPublicIdsInput?: string[],
   ): Promise<BulkRecipientPreviewResponse> {
     this.assertCreationRole(viewer);
     this.assertScope(scope, teamPublicId);
+    const { recipientMode, selectedPublicIds } = this.resolveRecipientModeInput(
+      {
+        recipientMode: recipientModeInput,
+        recipientUserIds: selectedPublicIdsInput,
+      },
+    );
 
     const actor = await this.resolveCreationActor(this.prisma, viewer);
     this.assertScopeAuthority(actor.role, scope);
 
     if (scope === TaskBatchScope.GLOBAL) {
-      const recipients = await this.resolveRecipients(this.prisma, scope, null);
+      const recipients = await this.resolveRecipients(
+        this.prisma,
+        scope,
+        null,
+        recipientMode,
+        selectedPublicIds,
+      );
       const plan = await this.resolveReviewerPlan(
         this.prisma,
         actor,
         scope,
         recipients,
       );
-      return {
+      return this.buildPreviewResponse(
         scope,
-        team: null,
-        eligibility: this.evaluatePlan(scope, recipients, plan),
-        ...this.boundedReviewers(plan),
-      };
+        recipientMode,
+        null,
+        recipients,
+        plan,
+      );
     }
 
     const team = await this.prisma.team.findFirst({
@@ -256,8 +328,11 @@ export class TaskBulkService {
     if (!team) {
       return {
         scope,
+        recipientMode,
         team: null,
         eligibility: blockedTeamEligibility(scope, 'TEAM_UNAVAILABLE'),
+        recipients: [],
+        recipientsTruncated: false,
         reviewers: [],
         reviewersTruncated: false,
       };
@@ -267,8 +342,11 @@ export class TaskBulkService {
     if (evaluateTeamAdminReviewer(team.admin)) {
       return {
         scope,
+        recipientMode,
         team: responseTeam,
         eligibility: blockedTeamEligibility(scope, 'TEAM_WITHOUT_ACTIVE_ADMIN'),
+        recipients: [],
+        recipientsTruncated: false,
         reviewers: [],
         reviewersTruncated: false,
       };
@@ -278,6 +356,8 @@ export class TaskBulkService {
       this.prisma,
       scope,
       team.id,
+      recipientMode,
+      selectedPublicIds,
     );
     const plan = await this.resolveReviewerPlan(
       this.prisma,
@@ -285,12 +365,102 @@ export class TaskBulkService {
       scope,
       recipients,
     );
-    return {
+    return this.buildPreviewResponse(
       scope,
-      team: responseTeam,
-      eligibility: this.evaluatePlan(scope, recipients, plan),
-      ...this.boundedReviewers(plan),
-    };
+      recipientMode,
+      responseTeam,
+      recipients,
+      plan,
+    );
+  }
+
+  /**
+   * Authorized, bounded searchable directory for the Selected Individuals
+   * bulk picker. It returns only active ADMIN/MEMBER users inside the caller's
+   * authorized scope; creation still revalidates every selected id.
+   */
+  async getRecipientOptions(
+    viewer: OperixViewer,
+    query: BulkRecipientOptionsQueryDto,
+  ): Promise<BulkRecipientOption[]> {
+    this.assertCreationRole(viewer);
+    this.assertScope(query.scope, query.teamId);
+    const actor = await this.resolveCreationActor(this.prisma, viewer);
+    this.assertScopeAuthority(actor.role, query.scope);
+
+    let teamId: string | null = null;
+    if (query.scope === TaskBatchScope.TEAM) {
+      const team = await this.prisma.team.findFirst({
+        where: {
+          publicId: query.teamId!,
+          ...(actor.role === UserRole.ADMIN ? { adminId: actor.id } : {}),
+        },
+        select: { id: true },
+      });
+      if (!team) throwTeamUnavailable(query.scope, query.teamId ?? null);
+      teamId = team.id;
+    }
+
+    const q = query.q?.trim();
+    const conditions: Prisma.UserWhereInput[] = [
+      {
+        status: UserStatus.ACTIVE,
+        role: { in: [UserRole.ADMIN, UserRole.MEMBER] },
+      },
+    ];
+    if (q) {
+      conditions.push({
+        OR: [
+          { name: { contains: q, mode: 'insensitive' } },
+          { email: { contains: q, mode: 'insensitive' } },
+          { designation: { contains: q, mode: 'insensitive' } },
+          { employeeId: { contains: q, mode: 'insensitive' } },
+        ],
+      });
+    }
+    if (query.scope === TaskBatchScope.TEAM) {
+      conditions.push({
+        OR: [
+          {
+            role: UserRole.ADMIN,
+            administeredTeams: { some: { id: teamId! } },
+          },
+          { role: UserRole.MEMBER, teamMembership: { teamId: teamId! } },
+        ],
+      });
+    }
+
+    const users = await this.prisma.user.findMany({
+      where: { AND: conditions },
+      select: {
+        publicId: true,
+        name: true,
+        role: true,
+        designation: true,
+        teamMembership: {
+          select: { team: { select: { publicId: true, name: true } } },
+        },
+        administeredTeams: {
+          select: { publicId: true, name: true },
+          orderBy: { name: 'asc' },
+          take: 1,
+        },
+      },
+      orderBy: [{ role: 'asc' }, { name: 'asc' }, { id: 'asc' }],
+      take: BULK_RECIPIENT_PREVIEW_LIMIT,
+    });
+
+    return users.map((user) => {
+      const team =
+        user.teamMembership?.team ?? user.administeredTeams[0] ?? null;
+      return {
+        id: user.publicId,
+        name: user.name,
+        role: user.role,
+        team: team ? { id: team.publicId, name: team.name } : null,
+        designation: user.designation ?? null,
+      };
+    });
   }
 
   async reconcileDueRecurrences(now: Date): Promise<{
@@ -328,7 +498,9 @@ export class TaskBulkService {
               id: true,
               createdById: true,
               scope: true,
+              recipientMode: true,
               teamId: true,
+              selectedRecipients: { select: { userId: true } },
               categoryId: true,
               title: true,
               description: true,
@@ -412,6 +584,7 @@ export class TaskBulkService {
             template: {
               createdById: recurrence.createdById,
               scope: recurrence.scope,
+              recipientMode: recurrence.recipientMode,
               teamId: recurrence.teamId,
               categoryId: recurrence.categoryId,
               title: recurrence.title,
@@ -425,6 +598,7 @@ export class TaskBulkService {
             reviewerAssignments: reviewerPlan.assignments,
             recurrenceId,
             occurrenceKey,
+            idempotencyKey: null,
           });
           await tx.taskBatchRecurrence.update({
             where: { id: recurrence.id },
@@ -458,6 +632,7 @@ export class TaskBulkService {
       reviewerAssignments: ReadonlyMap<string, string>;
       recurrenceId: string | null;
       occurrenceKey: string | null;
+      idempotencyKey: string | null;
     },
   ): Promise<{ batchPublicId: string; mails: TaskAssignedEmailInput[] }> {
     const batch = await tx.taskBatch.create({
@@ -465,6 +640,10 @@ export class TaskBulkService {
         createdById: input.template.createdById,
         recipientCount: input.recipients.length,
         scope: input.template.scope,
+        recipientMode: input.template.recipientMode,
+        ...(input.idempotencyKey
+          ? { idempotencyKey: input.idempotencyKey }
+          : {}),
         teamId: input.template.teamId,
         recurrenceId: input.recurrenceId,
         occurrenceKey: input.occurrenceKey,
@@ -587,17 +766,14 @@ export class TaskBulkService {
     return { batchPublicId: batch.publicId, mails };
   }
 
-  private async resolveRecipients(
-    tx: PrismaTransactionClient,
-    scope: TaskBatchScope,
-    teamId: string | null,
-  ): Promise<BulkRecipient[]> {
-    const select = {
+  private recipientSelect() {
+    return {
       id: true,
       publicId: true,
       name: true,
       email: true,
       role: true,
+      designation: true,
       teamMembership: {
         select: {
           team: {
@@ -610,18 +786,46 @@ export class TaskBulkService {
           },
         },
       },
+      administeredTeams: { select: { id: true } },
     } as const;
-    if (scope === TaskBatchScope.GLOBAL) {
-      return tx.user.findMany({
+  }
+
+  private async resolveRecipients(
+    tx: Pick<PrismaTransactionClient, 'user'>,
+    scope: TaskBatchScope,
+    teamId: string | null,
+    recipientMode: TaskBatchRecipientMode = TaskBatchRecipientMode.EVERYONE,
+    selectedPublicIds: string[] = [],
+  ): Promise<BulkRecipient[]> {
+    const select = this.recipientSelect();
+
+    if (recipientMode === TaskBatchRecipientMode.SELECTED_INDIVIDUALS) {
+      if (selectedPublicIds.length === 0) return [];
+      const users = await tx.user.findMany({
         where: {
+          publicId: { in: selectedPublicIds },
           status: UserStatus.ACTIVE,
           role: { in: [UserRole.ADMIN, UserRole.MEMBER] },
         },
         select,
         orderBy: [{ role: 'asc' }, { id: 'asc' }],
       });
+      const byPublicId = new Map(users.map((user) => [user.publicId, user]));
+      const invalid = selectedPublicIds.filter((publicId) => {
+        const user = byPublicId.get(publicId);
+        if (!user) return true;
+        if (scope === TaskBatchScope.GLOBAL) return false;
+        if (!teamId) return true;
+        if (user.role === UserRole.MEMBER) {
+          return user.teamMembership?.team.id !== teamId;
+        }
+        return !user.administeredTeams.some((team) => team.id === teamId);
+      });
+      if (invalid.length > 0) throw this.invalidSelectedRecipients(invalid);
+      return users.map((user) => this.toBulkRecipient(user));
     }
-    if (!teamId) {
+
+    if (!teamId && scope === TaskBatchScope.TEAM) {
       throw new AppException(
         HttpStatus.CONFLICT,
         TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
@@ -632,20 +836,249 @@ export class TaskBulkService {
         ),
       );
     }
-    return tx.user.findMany({
+
+    if (recipientMode === TaskBatchRecipientMode.TEAM_MEMBERS_ONLY) {
+      const users = await tx.user.findMany({
+        where: {
+          status: UserStatus.ACTIVE,
+          role: UserRole.MEMBER,
+          ...(scope === TaskBatchScope.TEAM
+            ? { teamMembership: { teamId: teamId! } }
+            : { teamMembership: { isNot: null } }),
+        },
+        select,
+        orderBy: [{ role: 'asc' }, { id: 'asc' }],
+      });
+      return users.map((user) => this.toBulkRecipient(user));
+    }
+
+    if (recipientMode === TaskBatchRecipientMode.TEAM_ADMINS_ONLY) {
+      const users = await tx.user.findMany({
+        where: {
+          status: UserStatus.ACTIVE,
+          role: UserRole.ADMIN,
+          administeredTeams:
+            scope === TaskBatchScope.TEAM
+              ? { some: { id: teamId! } }
+              : { some: {} },
+        },
+        select,
+        orderBy: [{ role: 'asc' }, { id: 'asc' }],
+      });
+      return users.map((user) => this.toBulkRecipient(user));
+    }
+
+    if (scope === TaskBatchScope.GLOBAL) {
+      const users = await tx.user.findMany({
+        where: {
+          status: UserStatus.ACTIVE,
+          role: { in: [UserRole.ADMIN, UserRole.MEMBER] },
+        },
+        select,
+        orderBy: [{ role: 'asc' }, { id: 'asc' }],
+      });
+      return users.map((user) => this.toBulkRecipient(user));
+    }
+
+    const users = await tx.user.findMany({
       where: {
         status: UserStatus.ACTIVE,
         OR: [
           {
             role: UserRole.ADMIN,
-            administeredTeams: { some: { id: teamId } },
+            administeredTeams: { some: { id: teamId! } },
           },
-          { role: UserRole.MEMBER, teamMembership: { teamId } },
+          { role: UserRole.MEMBER, teamMembership: { teamId: teamId! } },
         ],
       },
       select,
       orderBy: [{ role: 'asc' }, { id: 'asc' }],
     });
+    return users.map((user) => this.toBulkRecipient(user));
+  }
+
+  private toBulkRecipient(user: {
+    id: string;
+    publicId: string;
+    name: string;
+    email: string;
+    role: UserRole;
+    designation: string | null;
+    teamMembership: BulkRecipient['teamMembership'];
+  }): BulkRecipient {
+    return {
+      id: user.id,
+      publicId: user.publicId,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      designation: user.designation,
+      teamMembership: user.teamMembership,
+    };
+  }
+
+  private async resolveSelectedRecipientsByInternalIds(
+    tx: Pick<PrismaTransactionClient, 'user'>,
+    scope: TaskBatchScope,
+    teamId: string | null,
+    userIds: string[],
+  ): Promise<BulkRecipient[]> {
+    if (userIds.length === 0) return [];
+    const users = await tx.user.findMany({
+      where: {
+        id: { in: userIds },
+        status: UserStatus.ACTIVE,
+        role: { in: [UserRole.ADMIN, UserRole.MEMBER] },
+      },
+      select: this.recipientSelect(),
+      orderBy: [{ role: 'asc' }, { id: 'asc' }],
+    });
+    const byId = new Map(users.map((user) => [user.id, user]));
+    const invalid = userIds.filter((userId) => {
+      const user = byId.get(userId);
+      if (!user) return true;
+      if (scope === TaskBatchScope.GLOBAL) return false;
+      if (!teamId) return true;
+      if (user.role === UserRole.MEMBER) {
+        return user.teamMembership?.team.id !== teamId;
+      }
+      return !user.administeredTeams.some((team) => team.id === teamId);
+    });
+    if (invalid.length > 0) {
+      throw new AppException(
+        HttpStatus.CONFLICT,
+        TASK_ERROR_CODE.TASK_NOT_ASSIGNABLE,
+        'One or more selected recurring recipients are no longer eligible.',
+      );
+    }
+    return users.map((user) => this.toBulkRecipient(user));
+  }
+
+  private resolveRecipientModeInput(input: {
+    recipientMode?: TaskBatchRecipientMode;
+    recipientUserIds?: string[];
+  }): {
+    recipientMode: TaskBatchRecipientMode;
+    selectedPublicIds: string[];
+  } {
+    const recipientMode =
+      input.recipientMode ?? TaskBatchRecipientMode.EVERYONE;
+    const rawIds = input.recipientUserIds ?? [];
+
+    if (recipientMode !== TaskBatchRecipientMode.SELECTED_INDIVIDUALS) {
+      if (rawIds.length > 0) {
+        throw new AppException(
+          HttpStatus.BAD_REQUEST,
+          APP_ERROR_CODE.VALIDATION_ERROR,
+          'Selected recipients are only valid for selected individual targeting.',
+        );
+      }
+      return { recipientMode, selectedPublicIds: [] };
+    }
+
+    if (rawIds.length === 0) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        APP_ERROR_CODE.VALIDATION_ERROR,
+        'Select at least one individual recipient.',
+      );
+    }
+    if (rawIds.some((id) => !isPublicId(id))) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        APP_ERROR_CODE.VALIDATION_ERROR,
+        'Selected recipient identifiers must be public UUIDs.',
+      );
+    }
+    return { recipientMode, selectedPublicIds: [...new Set(rawIds)] };
+  }
+
+  private invalidSelectedRecipients(invalidPublicIds: string[]): AppException {
+    const bounded = invalidPublicIds.slice(
+      0,
+      BULK_RECIPIENT_INVALID_DETAIL_LIMIT,
+    );
+    return new AppException(
+      HttpStatus.BAD_REQUEST,
+      TASK_ERROR_CODE.BULK_SELECTED_RECIPIENTS_INVALID,
+      'One or more selected recipients are not eligible for the selected scope.',
+      {
+        invalidRecipientIds: bounded,
+        invalidTruncated: invalidPublicIds.length > bounded.length,
+      },
+    );
+  }
+
+  private buildPreviewResponse(
+    scope: TaskBatchScope,
+    recipientMode: TaskBatchRecipientMode,
+    team: { id: string; name: string } | null,
+    recipients: BulkRecipient[],
+    plan: BulkReviewerPlan,
+  ): BulkRecipientPreviewResponse {
+    const previewPeople: BulkRecipientPreviewPerson[] = recipients
+      .slice(0, BULK_RECIPIENT_PREVIEW_LIMIT)
+      .map((recipient) => ({
+        id: recipient.publicId,
+        name: recipient.name,
+        role: recipient.role,
+        team: recipient.teamMembership?.team
+          ? {
+              id: recipient.teamMembership.team.publicId,
+              name: recipient.teamMembership.team.name,
+            }
+          : null,
+        designation: recipient.designation ?? null,
+      }));
+    return {
+      scope,
+      recipientMode,
+      team,
+      eligibility: this.evaluatePlan(scope, recipients, plan),
+      recipients: previewPeople,
+      recipientsTruncated: recipients.length > previewPeople.length,
+      ...this.boundedReviewers(plan),
+    };
+  }
+
+  private async findIdempotentReplay(
+    client: Pick<PrismaTransactionClient, 'taskBatch'>,
+    createdById: string,
+    idempotencyKey: string,
+  ): Promise<BulkTaskResponse | null> {
+    const batch = await client.taskBatch.findUnique({
+      where: {
+        createdById_idempotencyKey: { createdById, idempotencyKey },
+      },
+      select: {
+        publicId: true,
+        tasks: {
+          select: {
+            assignments: {
+              where: { unassignedAt: null },
+              take: 1,
+              select: {
+                responsibleUser: { select: { role: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!batch) return null;
+    const total = batch.tasks.length;
+    const admins = batch.tasks.filter(
+      (task) => task.assignments[0]?.responsibleUser.role === UserRole.ADMIN,
+    ).length;
+    return {
+      batchId: batch.publicId,
+      recipients: {
+        total,
+        admins,
+        members: total - admins,
+      },
+      createdTasks: total,
+    };
   }
 
   private assertScope(scope: TaskBatchScope, teamId?: string): void {
@@ -890,15 +1323,26 @@ export class TaskBulkService {
     recurrence: {
       scope: TaskBatchScope;
       teamId: string | null;
+      recipientMode: TaskBatchRecipientMode;
+      selectedRecipients: { userId: string }[];
       createdById: string;
       createdBy: { role: UserRole; status: UserStatus };
     },
   ): Promise<{ recipients: BulkRecipient[]; reviewerPlan: BulkReviewerPlan }> {
-    const recipients = await this.resolveRecipients(
-      tx,
-      recurrence.scope,
-      recurrence.teamId,
-    );
+    const recipients =
+      recurrence.recipientMode === TaskBatchRecipientMode.SELECTED_INDIVIDUALS
+        ? await this.resolveSelectedRecipientsByInternalIds(
+            tx,
+            recurrence.scope,
+            recurrence.teamId,
+            recurrence.selectedRecipients.map((selected) => selected.userId),
+          )
+        : await this.resolveRecipients(
+            tx,
+            recurrence.scope,
+            recurrence.teamId,
+            recurrence.recipientMode,
+          );
     const reviewerPlan = buildBulkReviewerPlan({
       scope: recurrence.scope,
       recipients,
@@ -1040,6 +1484,10 @@ export class TaskBulkService {
 }
 
 function isOccurrenceUniqueConflict(error: unknown): boolean {
+  return isUniqueConstraintError(error);
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
   return (
     error instanceof Prisma.PrismaClientKnownRequestError &&
     error.code === 'P2002'

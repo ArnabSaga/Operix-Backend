@@ -214,10 +214,14 @@ describe('ListTaskQueryDto', () => {
   it('validates strict booleans and trims search text', () => {
     const valid = plainToInstance(ListTaskQueryDto, {
       overdue: 'true',
+      upcoming: 'true',
       q: ' batch ',
     });
     const invalidBoolean = plainToInstance(ListTaskQueryDto, {
       overdue: 'yes',
+    });
+    const invalidUpcoming = plainToInstance(ListTaskQueryDto, {
+      upcoming: 'soon',
     });
     const emptySearch = plainToInstance(ListTaskQueryDto, {
       q: '   ',
@@ -228,8 +232,10 @@ describe('ListTaskQueryDto', () => {
 
     expect(validateSync(valid)).toHaveLength(0);
     expect(valid.overdue).toBe(true);
+    expect(valid.upcoming).toBe(true);
     expect(valid.q).toBe('batch');
     expect(validateSync(invalidBoolean)).toHaveLength(1);
+    expect(validateSync(invalidUpcoming)).toHaveLength(1);
     expect(validateSync(emptySearch)).toHaveLength(1);
     expect(validateSync(longSearch)).toHaveLength(1);
   });
@@ -2866,5 +2872,108 @@ describe('Task read visibility plumbing', () => {
         ],
       },
     ]);
+  });
+});
+
+describe('TaskService recurring reminder persistence', () => {
+  function recurrenceHarness() {
+    const dueAt = new Date('2099-09-25T11:00:00.000Z');
+    const selected = createTask({
+      scope: TaskScope.GLOBAL,
+      team: null,
+      status: TaskStatus.ASSIGNED,
+      completionMode: TaskCompletionMode.DIRECT,
+      dueAt,
+      occurrenceKey: '2099-09-25',
+      recurrence: {
+        id: '44444444-4444-4444-8444-444444444444',
+        frequency: 'MONTHLY',
+        nextOccurrenceAt: new Date('2099-10-25T11:00:00.000Z'),
+        reminderLeadMinutes: null,
+        distributionLeadMinutes: null,
+        isActive: true,
+      },
+    });
+    const tx = {
+      taskRecurrence: {
+        create: jestApi.fn().mockResolvedValue({ id: 'recurrence-db' }),
+      },
+      task: {
+        create: jestApi.fn().mockResolvedValue(selected),
+        findFirst: jestApi.fn().mockResolvedValue(selected),
+      },
+      taskAssignment: {
+        create: jestApi.fn().mockResolvedValue({ id: 'assignment-db' }),
+      },
+      taskReminder: {
+        create: jestApi.fn().mockResolvedValue({ id: 'reminder-db' }),
+      },
+      taskDistribution: { create: jestApi.fn() },
+      taskStatusHistory: {
+        create: jestApi.fn().mockResolvedValue({ id: 'history-db' }),
+      },
+      activityLog: {
+        create: jestApi.fn().mockResolvedValue({ id: 'activity-db' }),
+      },
+      notification: {
+        create: jestApi.fn().mockResolvedValue({ id: 'notification-db' }),
+      },
+      user: {
+        findFirst: jestApi.fn().mockResolvedValue({
+          id: 'responsible-db',
+          name: 'Responsible User',
+          email: 'responsible@example.com',
+        }),
+      },
+    };
+    const prisma = {
+      $transaction: jestApi.fn(
+        (callback: (transaction: typeof tx) => Promise<unknown>) =>
+          callback(tx),
+      ),
+    } as unknown as PrismaService;
+    return { service: createTaskService(prisma), tx, dueAt };
+  }
+
+  it('stores null and creates no reminder when the recurrence disables reminders', async () => {
+    const { service, tx, dueAt } = recurrenceHarness();
+
+    await service.createTask(createViewer(UserRole.SUPER_ADMIN), {
+      title: 'Publish monthly status',
+      scope: TaskScope.GLOBAL,
+      dueAt,
+      responsibleUserId: '44444444-4444-4444-8444-444444444444',
+      recurrence: { frequency: 'MONTHLY', reminderLeadMinutes: null },
+    });
+
+    expect(tx.taskRecurrence.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          reminderLeadMinutes: null,
+        }) as Record<string, unknown>,
+      }),
+    );
+    expect(tx.taskReminder.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy 1440-minute default and schedules a reminder when omitted', async () => {
+    const { service, tx, dueAt } = recurrenceHarness();
+
+    await service.createTask(createViewer(UserRole.SUPER_ADMIN), {
+      title: 'Publish monthly status',
+      scope: TaskScope.GLOBAL,
+      dueAt,
+      responsibleUserId: '44444444-4444-4444-8444-444444444444',
+      recurrence: { frequency: 'MONTHLY' },
+    });
+
+    expect(tx.taskRecurrence.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          reminderLeadMinutes: 1_440,
+        }) as Record<string, unknown>,
+      }),
+    );
+    expect(tx.taskReminder.create).toHaveBeenCalledTimes(1);
   });
 });

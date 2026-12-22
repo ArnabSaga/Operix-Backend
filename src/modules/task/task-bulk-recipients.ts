@@ -53,6 +53,7 @@ export interface BulkRecipient {
   name: string;
   email: string;
   role: UserRole;
+  designation?: string | null;
   teamMembership: { team: BulkRecipientTeam } | null;
 }
 

@@ -45,16 +45,13 @@ const activityMetadataAllowlist: Record<string, ReadonlySet<string>> = {
   TASK_SELF_CLAIM_DISABLED: new Set([]),
   TASK_CLAIMED: new Set([]),
   TASK_RELEASED: new Set([]),
+  TASK_CANCELLED: new Set(['note']),
   TASK_UPDATED: new Set(['changedFields']),
   TASK_SUBMITTED: new Set(['version']),
   TASK_RESUBMITTED: new Set(['version']),
-  SUBMISSION_UPDATED: new Set(['version', 'changedFields', 'deadlineOverride']),
-  SUBMISSION_ATTACHMENTS_ADDED: new Set([
-    'version',
-    'fileCount',
-    'deadlineOverride',
-  ]),
-  SUBMISSION_ATTACHMENT_REMOVED: new Set(['version', 'deadlineOverride']),
+  SUBMISSION_UPDATED: new Set(['version', 'revision', 'changedFields']),
+  SUBMISSION_ATTACHMENTS_ADDED: new Set(['version', 'fileCount']),
+  SUBMISSION_ATTACHMENT_REMOVED: new Set(['version']),
   TASK_APPROVED: new Set(['version']),
   TASK_REVISION_REQUESTED: new Set(['version']),
   REPORT_UPDATED: new Set(['changedFields']),
@@ -98,6 +95,13 @@ const activityMetadataAllowlist: Record<string, ReadonlySet<string>> = {
   REGISTRATION_SETUP_RESENT: new Set([]),
   REGISTRATION_PASSWORD_CONFIGURED: new Set([]),
   REGISTRATION_PURGED: new Set(['terminalStatus']),
+  ADMIN_PROMOTION_REQUESTED: new Set([]),
+  ADMIN_PROMOTION_APPROVED: new Set([
+    'previousRole',
+    'newRole',
+    'teamMembershipRemoved',
+  ]),
+  ADMIN_PROMOTION_REJECTED: new Set(['reasonProvided']),
 };
 
 function isPlainObject(value: SanitizableJson): value is SanitizableJsonObject {

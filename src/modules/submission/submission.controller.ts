@@ -26,6 +26,15 @@ export class SubmissionController {
     return this.submissionService.getSubmission(viewer, submissionId);
   }
 
+  @Get(':submissionId/revisions')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
+  listRevisions(
+    @CurrentViewer() viewer: OperixViewer,
+    @Param('submissionId', PublicIdPipe) submissionId: string,
+  ) {
+    return this.submissionService.listSubmissionRevisions(viewer, submissionId);
+  }
+
   @Patch(':submissionId')
   @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
   updateSubmission(

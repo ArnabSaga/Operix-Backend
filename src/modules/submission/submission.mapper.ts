@@ -16,6 +16,7 @@ export interface SubmissionResponseSource {
     designation?: string | null;
   } | null;
   version: number;
+  editRevision: number;
   submissionText: string | null;
   submittedAt: Date;
   createdAt: Date;
@@ -53,6 +54,7 @@ export function mapSubmissionResponse(
         }
       : null,
     version: submission.version,
+    editRevision: submission.editRevision,
     submissionText: submission.submissionText,
     submittedAt: submission.submittedAt,
     createdAt: submission.createdAt,

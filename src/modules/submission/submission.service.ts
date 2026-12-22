@@ -23,7 +23,7 @@ import {
 import type { PaginationInput } from '../../shared/pagination/pagination.interface.js';
 import { TASK_ERROR_CODE } from '../task/task.constant.js';
 import { mapSubmissionAttachmentResponse } from '../file/file.mapper.js';
-import { safeAttachmentSelect } from '../file/file.select.js';
+import { safeSubmissionAttachmentSelect } from '../file/file.select.js';
 import type { SafeSubmissionAttachmentResponse } from '../file/file.interface.js';
 import type { CreateSubmissionDto } from './dto/create-submission.dto.js';
 import type { UpdateSubmissionDto } from './dto/update-submission.dto.js';
@@ -36,6 +36,7 @@ import {
 import type {
   PaginatedSubmissionResponse,
   SafeSubmissionResponse,
+  SafeSubmissionRevisionResponse,
 } from './submission.interface.js';
 import { mapSubmissionResponse } from './submission.mapper.js';
 import { submissionSelect } from './submission.select.js';
@@ -174,9 +175,20 @@ export class SubmissionService {
               taskId: task.id,
               submittedById: viewer.userId,
               version: nextVersion,
+              editRevision: 0,
               submissionText: dto.submissionText,
             },
             select: submissionSelect,
+          });
+
+          await tx.taskSubmissionRevision.create({
+            data: {
+              submissionId: submission.id,
+              revision: 0,
+              submissionText: submission.submissionText,
+              authorId: viewer.userId,
+              createdAt: submission.submittedAt,
+            },
           });
 
           for (const file of uploaded) {
@@ -352,6 +364,17 @@ export class SubmissionService {
           now,
         );
 
+        if (
+          dto.expectedRevision !== undefined &&
+          dto.expectedRevision !== editable.editRevision
+        ) {
+          throw new AppException(
+            HttpStatus.CONFLICT,
+            APP_ERROR_CODE.CONCURRENT_MODIFICATION,
+            'The Submission changed while editing. Refresh and try again.',
+          );
+        }
+
         if (editable.submissionText === dto.submissionText) {
           const current = await tx.taskSubmission.findUnique({
             where: { id: editable.id },
@@ -366,8 +389,18 @@ export class SubmissionService {
           data: {
             submissionText: dto.submissionText,
             lastEditedById: viewer.userId,
+            editRevision: { increment: 1 },
           },
           select: submissionSelect,
+        });
+
+        await tx.taskSubmissionRevision.create({
+          data: {
+            submissionId: editable.id,
+            revision: updated.editRevision,
+            submissionText: updated.submissionText,
+            authorId: viewer.userId,
+          },
         });
 
         await writeActivity(tx, {
@@ -377,8 +410,8 @@ export class SubmissionService {
           entityId: editable.id,
           metadata: {
             version: editable.version,
+            revision: updated.editRevision,
             changedFields: ['submissionText'],
-            deadlineOverride: editable.deadlineOverride,
           },
         });
 
@@ -388,6 +421,43 @@ export class SubmissionService {
     );
 
     return mapSubmissionResponse(submission);
+  }
+
+  async listSubmissionRevisions(
+    viewer: OperixViewer,
+    submissionId: string,
+  ): Promise<SafeSubmissionRevisionResponse[]> {
+    const submission = await this.prisma.taskSubmission.findFirst({
+      where: {
+        publicId: submissionId,
+        ...buildSubmissionScopeWhere(viewer),
+      },
+      select: { id: true },
+    });
+
+    if (!submission) {
+      throw this.submissionNotFound();
+    }
+
+    const revisions = await this.prisma.taskSubmissionRevision.findMany({
+      where: { submissionId: submission.id },
+      select: {
+        publicId: true,
+        revision: true,
+        submissionText: true,
+        createdAt: true,
+        author: { select: { publicId: true, name: true } },
+      },
+      orderBy: [{ revision: 'asc' }, { id: 'asc' }],
+    });
+
+    return revisions.map((revision) => ({
+      id: revision.publicId,
+      revision: revision.revision,
+      submissionText: revision.submissionText,
+      author: { id: revision.author.publicId, name: revision.author.name },
+      createdAt: revision.createdAt,
+    }));
   }
 
   async uploadSubmissionAttachments(
@@ -448,7 +518,7 @@ export class SubmissionService {
                 submissionId: editable.id,
                 fileId: fileAsset.id,
               },
-              select: safeAttachmentSelect,
+              select: safeSubmissionAttachmentSelect,
             });
             attachments.push(mapSubmissionAttachmentResponse(attachment));
           }
@@ -466,7 +536,6 @@ export class SubmissionService {
             metadata: {
               version: editable.version,
               fileCount: uploaded.length,
-              deadlineOverride: editable.deadlineOverride,
             },
           });
 
@@ -545,7 +614,6 @@ export class SubmissionService {
           entityId: editable.id,
           metadata: {
             version: editable.version,
-            deadlineOverride: editable.deadlineOverride,
           },
         });
 
@@ -590,7 +658,7 @@ export class SubmissionService {
       where: {
         submissionId: submission.id,
       },
-      select: safeAttachmentSelect,
+      select: safeSubmissionAttachmentSelect,
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
 
@@ -690,6 +758,7 @@ export class SubmissionService {
         taskId: true,
         submittedById: true,
         version: true,
+        editRevision: true,
         submissionText: true,
         reviews: { take: 1, select: { id: true } },
         task: {
@@ -718,13 +787,13 @@ export class SubmissionService {
       );
     }
 
-    const superAdminOverride = viewer.role === UserRole.SUPER_ADMIN;
+    // Submission authorship is strict: only the author who is also the current
+    // responsible user may edit. Reviewers and Super Admins have no override.
     const currentResponsibleUserId =
       submission.task.assignments[0]?.responsibleUserId ?? null;
     if (
-      !superAdminOverride &&
-      (submission.submittedById !== viewer.userId ||
-        currentResponsibleUserId !== viewer.userId)
+      submission.submittedById !== viewer.userId ||
+      currentResponsibleUserId !== viewer.userId
     ) {
       throw this.forbidden();
     }
@@ -746,7 +815,7 @@ export class SubmissionService {
 
     const deadlinePassed =
       submission.task.dueAt !== null && now >= submission.task.dueAt;
-    if (deadlinePassed && !superAdminOverride) {
+    if (deadlinePassed) {
       throw new AppException(
         HttpStatus.CONFLICT,
         SUBMISSION_ERROR_CODE.SUBMISSION_EDIT_DEADLINE_PASSED,
@@ -754,10 +823,7 @@ export class SubmissionService {
       );
     }
 
-    return {
-      ...submission,
-      deadlineOverride: superAdminOverride && deadlinePassed,
-    };
+    return submission;
   }
 
   private async assertSubmissionAttachmentCapacity(

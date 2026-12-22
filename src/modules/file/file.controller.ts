@@ -25,6 +25,12 @@ import { FileService } from './file.service.js';
 export class FileController {
   constructor(private readonly fileService: FileService) {}
 
+  @Get('capabilities')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
+  getCapabilities() {
+    return this.fileService.getCapabilities();
+  }
+
   @Get(':fileId/download')
   @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
   async downloadFile(

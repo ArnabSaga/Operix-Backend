@@ -3,9 +3,15 @@ import { ConfigService } from '@nestjs/config';
 import type { ApplicationConfiguration } from '../../config/configuration.js';
 import { APP_ERROR_CODE } from '../errors/app-error-code.constant.js';
 import { AppException } from '../errors/app.exception.js';
-import { FILE_STORAGE_ADAPTER } from './file-storage.constant.js';
+import {
+  ALLOWED_FILE_MIME_TYPES,
+  FILE_STORAGE_ADAPTER,
+  MAX_ATTACHMENT_FILES,
+  MAX_FILE_SIZE_BYTES,
+} from './file-storage.constant.js';
 import type {
   FileStorageAdapter,
+  FileStorageCapabilities,
   StorageDownload,
   UploadedStoredFile,
   ValidatedUploadFile,
@@ -27,6 +33,15 @@ export class FileStorageService {
 
   isEnabled(): boolean {
     return this.configService.get('fileStorage', { infer: true }).enabled;
+  }
+
+  getCapabilities(): FileStorageCapabilities {
+    return {
+      enabled: this.isEnabled(),
+      maxFiles: MAX_ATTACHMENT_FILES,
+      maxFileSizeBytes: MAX_FILE_SIZE_BYTES,
+      allowedMimeTypes: [...ALLOWED_FILE_MIME_TYPES].sort(),
+    };
   }
 
   assertEnabled(): void {
@@ -62,7 +77,10 @@ export class FileStorageService {
           storageKey: stored.storageKey,
         });
       }
-    } catch {
+    } catch (error) {
+      this.logger.warn(
+        `File provider upload failed: ${describeStorageError(error)}`,
+      );
       await this.destroyUploadedBestEffort(uploaded, 'partial upload cleanup');
       throw new AppException(
         HttpStatus.SERVICE_UNAVAILABLE,
@@ -99,7 +117,10 @@ export class FileStorageService {
 
     try {
       return await this.adapter.download(storageKey);
-    } catch {
+    } catch (error) {
+      this.logger.warn(
+        `File provider download failed: ${describeStorageError(error)}`,
+      );
       throw new AppException(
         HttpStatus.SERVICE_UNAVAILABLE,
         APP_ERROR_CODE.FILE_STORAGE_UNAVAILABLE,
@@ -111,4 +132,36 @@ export class FileStorageService {
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown storage error';
+}
+
+/**
+ * Provider failures can carry request URLs or account details. Log only the
+ * error class plus numeric HTTP/status fields so no credential or signed URL
+ * reaches application logs.
+ */
+function describeStorageError(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return 'UnknownStorageError';
+  }
+  const candidate = error as Error & {
+    http_code?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    code?: unknown;
+  };
+  const status =
+    typeof candidate.http_code === 'number'
+      ? candidate.http_code
+      : typeof candidate.status === 'number'
+        ? candidate.status
+        : typeof candidate.statusCode === 'number'
+          ? candidate.statusCode
+          : null;
+  const code =
+    typeof candidate.code === 'string' || typeof candidate.code === 'number'
+      ? String(candidate.code)
+      : null;
+  return [error.name, status !== null ? `status=${status}` : null, code]
+    .filter((part): part is string => Boolean(part))
+    .join(' ');
 }

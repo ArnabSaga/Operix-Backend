@@ -1,5 +1,6 @@
 import type { Task } from '../../../generated/prisma/client.js';
 import type {
+  TaskBatchRecipientMode,
   TaskBatchScope,
   TaskCompletionMode,
   TaskRecurrenceFrequency,
@@ -23,7 +24,7 @@ export interface TaskRecurrenceSummary {
   id: string;
   frequency: TaskRecurrenceFrequency;
   nextOccurrenceAt: Date;
-  reminderLeadMinutes: number;
+  reminderLeadMinutes: number | null;
   distributionLeadMinutes: number | null;
   isActive: boolean;
 }
@@ -93,16 +94,42 @@ export interface BulkTaskResponse {
  * audience the caller is authorized to inspect. Creation never trusts it; it
  * rebuilds the same plan inside the transaction.
  */
+export interface BulkRecipientPreviewPerson {
+  id: string;
+  name: string;
+  role: UserRole;
+  team: { id: string; name: string } | null;
+  designation: string | null;
+}
+
 export interface BulkRecipientPreviewResponse {
   scope: TaskBatchScope;
+  recipientMode: TaskBatchRecipientMode;
   team: { id: string; name: string } | null;
   eligibility: BulkRecipientEligibility;
+  recipients: BulkRecipientPreviewPerson[];
+  recipientsTruncated: boolean;
   reviewers: {
     id: string;
     role: UserRole;
     recipientCount: number;
   }[];
   reviewersTruncated: boolean;
+}
+
+export interface BulkRecipientOption {
+  id: string;
+  name: string;
+  role: UserRole;
+  team: { id: string; name: string } | null;
+  designation: string | null;
+}
+
+export interface SafeTaskCategoryResponse {
+  id: string;
+  name: string;
+  description: string | null;
+  isActive: boolean;
 }
 
 export interface SafeTaskStatusHistoryResponse {

@@ -67,6 +67,20 @@ enum TaskBatchScope {
   GLOBAL
 }
 
+enum TaskBatchRecipientMode {
+  EVERYONE
+  TEAM_MEMBERS_ONLY
+  TEAM_ADMINS_ONLY
+  SELECTED_INDIVIDUALS
+}
+
+enum AdminPromotionRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
 enum TaskRecurrenceFrequency {
   WEEKLY
   MONTHLY

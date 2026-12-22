@@ -896,7 +896,7 @@ Optional business action:
 REJECT
 ```
 
-A separate permanent `REJECTED` task state should only be added if the organization's actual workflow distinguishes rejection from revision.
+A separate permanent `REJECTED` task state should only be added if the organization's actual workflow distinguishes rejection from revision. V1 exposes only `APPROVE` and `REQUEST_REVISION`; no `REJECT` review action is implemented.
 
 ### Approval
 
@@ -3006,15 +3006,21 @@ the child Task scope.
 
 Each Task keeps one active Responsible User and its own lifecycle. A Member recipient submits to the active Admin of the Member's Team. An Admin recipient submits to the Super Admin who created the batch. Review authority is the Task's explicit reviewer, not inferred from broad visibility or Task creation ownership.
 
-Bulk assignment excludes inactive users and fails before any Task is created
-when an active Member has no eligible Team Admin reviewer. It does not reuse
-GLOBAL distribution, self claim, or multi-assignment semantics.
+Bulk assignment supports `EVERYONE`, `TEAM_MEMBERS_ONLY`, `TEAM_ADMINS_ONLY`,
+and `SELECTED_INDIVIDUALS` recipient modes. Selected individuals are chosen
+from a bounded authorized directory and revalidated inside the creation
+transaction. Bulk assignment excludes inactive users and fails before any Task
+is created when any selected recipient lacks an eligible reviewer. It does not
+reuse GLOBAL distribution, self claim, or multi-assignment semantics. A valid
+`idempotencyKey` scoped to the creating user replays the original batch without
+creating duplicate Tasks, notifications, or assignment mail.
 
-An Everyone batch may be one-time, weekly, or monthly. Recurrence is owned by a
-single `TaskBatchRecurrence`, not by each child Task. Every occurrence resolves
-the current active recipients and reviewers again, creates at most one batch
-for its occurrence key, and fails atomically when the full recipient/reviewer
-set is invalid. Each generated child may receive its own deadline reminder.
+A batch may be one-time, weekly, or monthly. Recurrence is owned by a single
+`TaskBatchRecurrence`, not by each child Task; the recipient mode and any
+selected-individual ids persist on the series. Every occurrence resolves the
+current active recipients and reviewers again, creates at most one batch for
+its occurrence key, and fails atomically when the full recipient/reviewer set
+is invalid. Each generated child may receive its own deadline reminder.
 
 ## Task and Submission Editing
 
@@ -3030,9 +3036,65 @@ this command for every role.
 The original submitter who is still the current Responsible User may edit the
 latest Submission version while its Task is `SUBMITTED` or `RESUBMITTED`, no
 Review exists, and the deadline has not arrived. A missing Task deadline keeps
-the latest unreviewed Submission editable until review. Super Admin may edit
-another user's latest unreviewed Submission after the deadline, but cannot
-bypass latest-version, workflow, or Review immutability. The original
-`submittedBy` never changes; `lastEditedBy`, `updatedAt`, and Activity identify
-the actual editor. Submission attachment additions and removals use the same
-policy and existing five-file, 10 MiB authenticated-storage controls.
+the latest unreviewed Submission editable until review. Submission editing is
+strictly author-only: reviewers (including Super Admin) have no override for
+another user's Submission, and no role may bypass latest-version, workflow,
+deadline, or Review immutability. The original `submittedBy` never changes;
+`lastEditedBy`, `updatedAt`, and Activity identify the actual editor. Each
+text edit increments a separate `editRevision` counter and stores an immutable
+revision-text snapshot; pre-migration Submissions are backfilled only with a
+revision-0 snapshot of their currently stored text, never invented history.
+`PATCH /submissions/:submissionId` accepts optional `expectedRevision` and
+rejects a stale edit with `409 CONCURRENT_MODIFICATION`;
+`GET /submissions/:submissionId/revisions` returns history to viewers
+authorized to read the Submission. Submission attachment additions and
+removals use the same author-only policy and existing five-file, 10 MiB
+authenticated-storage controls.
+
+## Task Workflow Reliability and Admin Promotion (V1)
+
+- **Safe Task cancellation.** `POST /tasks/:taskId/cancel` accepts an optional
+  note (up to 1,000 characters). Only an authorized administrator may cancel a
+  `PENDING` Task or an unstarted `ASSIGNED` Task with no Submission history.
+  Cancellation atomically marks `CANCELLED` with `cancelledAt`, cancels pending
+  Task reminders and GLOBAL distributions, records status history and Activity,
+  and notifies the current Responsible User when different from the actor.
+  Started Tasks, Tasks with Submission/review history, completed/cancelled
+  Tasks, and Members cannot use this action.
+- **Task categories.** `GET /tasks/categories` exposes active and inactive
+  categories to `SUPER_ADMIN` and `ADMIN` for Task creation/editing pickers.
+- **Pending review queue.** `GET /reviews/pending` is available to `ADMIN` and
+  `SUPER_ADMIN` and returns up to 100 latest unreviewed `SUBMITTED` or
+  `RESUBMITTED` Submissions inside the viewer's live review authority. V1
+  exposes only `APPROVE` and `REQUEST_REVISION`; no `REJECT` review action is
+  implemented.
+- **File storage capabilities.** `GET /files/capabilities` reports whether
+  upload storage is enabled, plus the existing five-file, 10 MiB, allowlisted
+  MIME contract and no provider credentials. When disabled, clients present the
+  evidence as read-only and unavailable for upload/removal while existing
+  listings/download authorization remain unchanged.
+- **Recurring reminder opt-out.** New recurrence creation keeps the legacy
+  1,440-minute default when `reminderLeadMinutes` is omitted; explicit `null`
+  persists "no future reminders". Updating a series updates pending occurrence
+  reminders to the new lead time or cancels pending occurrence reminders when
+  disabled; sent reminders are unchanged.
+- **Member-to-Admin promotion requests.** An active Member may submit
+  `POST /admin-promotion-requests` with a required reason (up to 2,000
+  characters); at most one pending request exists per requester and rejected
+  Members may request again subject to existing rate limits. There is no
+  withdrawal endpoint. `GET /admin-promotion-requests/me` returns the caller's
+  own eligibility/history; `GET /admin-promotion-requests`,
+  `GET /admin-promotion-requests/:requestId`, and
+  `POST /admin-promotion-requests/:requestId/approve|reject` are active
+  `SUPER_ADMIN` only, with optional notes/reasons (up to 2,000 characters).
+  Approval runs in one serializable transaction and is rejected with
+  `409 ADMIN_PROMOTION_BLOCKED_BY_UNRESOLVED_WORK` while the requester has
+  active Task assignments, pending Submissions, pending reviewer obligations,
+  active Team recurrences, or active selected-individual batch recurrences.
+  Once safe, approval changes the active Member to `ADMIN`, atomically removes
+  the obsolete Member-role `TeamMember` row, preserves historical Task and Team
+  attribution, never assigns Team `adminId`, and never expands Team access.
+  Requests, decisions, review notification resolution, result notifications and
+  Activity are persisted atomically; promotion email delivery is not part of
+  V1. Clients must treat cached roles as presentation state only and refresh
+  from trusted server viewer state.

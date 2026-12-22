@@ -524,3 +524,44 @@ Product owner approval: ____________________ Date: ____________
    integration runs used throwaway PostgreSQL 18.1 databases on an isolated
    local cluster; the shared Neon database and `.env.test.local` were never
    contacted or modified.
+
+## TASK-WORKFLOW-F1 residual notes (2026-12-21)
+
+1. **Production migration execution remains an approved-deployment step.** R1
+   verified all four additive migrations on a fresh disposable local PostgreSQL
+   18.1 database (30/30 applied) and on a pre-F1 upgrade fixture; the shared
+   Neon database and `.env.test.local` were never touched. Production still
+   requires backup, review, and `pnpm prisma:deploy` in an approved environment;
+   rollback is forward-only by default (restore from backup or add a reviewed
+   compensating migration).
+2. **Live storage and live email are unverified.** Attachment upload requires a
+   deployment with `FILE_STORAGE_ENABLED=true` and valid Cloudinary credentials;
+   R1 verified the capability endpoint, disabled-state UI, disabled upload
+   HTTP 503 response, safe logging, and unit/mocked paths only. In-app
+   notifications are the reliable promotion/reminder contract; real SMTP
+   delivery, reminder email timing, and promotion emails (not implemented) were
+   not verified.
+3. **Reminder precision is bounded by scheduler cadence.** `vercel.json` still
+   schedules `/internal/cron/task-automation` daily at `0 0 * * *`; R1 verified
+   the authenticated endpoint dispatches due reminders and recurring bulk
+   occurrences on demand, but production cron invocation and timing were not
+   observed. Lead-time precision depends on that cadence unless an external
+   scheduler invokes the endpoint more frequently.
+4. **Cancellation, targeting, and promotion DB behavior is integration-verified
+   on disposable PostgreSQL only.** R1 integration tests passed (53 suites / 396
+   tests) for HTTP authorization, cancellation, bulk targeting/idempotency,
+   recurrence revalidation, promotion blockers, and concurrent decisions; no
+   production/shared database was exercised.
+5. **Viewer-role freshness is client-triggered.** The frontend revalidates
+   `/viewer/me` on focus/visibility and never mutates roles locally; a long-idle
+   tab can display stale permission affordances until refresh, while backend
+   enforcement remains authoritative.
+6. **No promotion withdrawal and no promotion email.** The schema contains a
+   `CANCELLED` status value, but product policy excludes a withdrawal endpoint;
+   rejected Members may request again under existing rate limits. Promotion
+   notifications are in-app only.
+7. **Production provider/email/cron configuration remains unverified.** R1
+   browser verification used isolated fixture services on localhost and covered
+   15 flows (125 screenshots, 3 recordings) plus 84 responsive/theme checks with
+   zero overflow violations; real Cloudinary uploads, real SMTP transport, and
+   Vercel cron delivery remain external blockers.

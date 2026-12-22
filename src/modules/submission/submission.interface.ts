@@ -17,11 +17,20 @@ export type SafeSubmissionBaseResponse = Pick<
   | 'taskId'
   | 'submittedById'
   | 'version'
+  | 'editRevision'
   | 'submissionText'
   | 'submittedAt'
   | 'createdAt'
   | 'updatedAt'
 >;
+
+export interface SafeSubmissionRevisionResponse {
+  id: string;
+  revision: number;
+  submissionText: string | null;
+  author: { id: string; name: string };
+  createdAt: Date;
+}
 
 export interface SafeSubmissionResponse extends SafeSubmissionBaseResponse {
   submittedBy?: SafeSubmissionUserResponse | null;

@@ -15,15 +15,17 @@ model TaskCategory {
 }
 
 model TaskBatch {
-  id             String   @id @default(cuid())
-  publicId       String   @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  id             String                  @id @default(cuid())
+  publicId       String                  @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
   createdById    String
   recipientCount Int
   scope          TaskBatchScope
+  recipientMode  TaskBatchRecipientMode  @default(EVERYONE)
+  idempotencyKey String?
   teamId         String?
   recurrenceId   String?
   occurrenceKey  String?
-  createdAt      DateTime @default(now())
+  createdAt      DateTime                @default(now())
 
   createdBy  User                 @relation("TaskBatchCreator", fields: [createdById], references: [id], onDelete: Restrict)
   team       Team?                @relation(fields: [teamId], references: [id], onDelete: Restrict)
@@ -31,6 +33,7 @@ model TaskBatch {
   tasks      Task[]
 
   @@unique([recurrenceId, occurrenceKey])
+  @@unique([createdById, idempotencyKey])
   @@index([createdById, createdAt])
   @@index([scope, createdAt])
   @@index([teamId])
@@ -43,6 +46,7 @@ model TaskBatchRecurrence {
   publicId                 String                       @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
   createdById              String
   scope                    TaskBatchScope
+  recipientMode            TaskBatchRecipientMode       @default(EVERYONE)
   teamId                   String?
   categoryId               String?
   title                    String
@@ -63,15 +67,30 @@ model TaskBatchRecurrence {
   createdAt                DateTime                     @default(now())
   updatedAt                DateTime                     @updatedAt
 
-  createdBy User          @relation("TaskBatchRecurrenceCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  team      Team?         @relation(fields: [teamId], references: [id], onDelete: Restrict)
-  category  TaskCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  batches   TaskBatch[]
+  createdBy          User                            @relation("TaskBatchRecurrenceCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  team               Team?                           @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  category           TaskCategory?                   @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  batches            TaskBatch[]
+  selectedRecipients TaskBatchRecurrenceRecipient[]
 
   @@index([isActive, nextOccurrenceAt])
   @@index([createdById])
   @@index([teamId])
   @@map("task_batch_recurrence")
+}
+
+model TaskBatchRecurrenceRecipient {
+  id           String   @id @default(cuid())
+  recurrenceId String
+  userId       String
+  createdAt    DateTime @default(now())
+
+  recurrence TaskBatchRecurrence @relation(fields: [recurrenceId], references: [id], onDelete: Cascade)
+  user       User                @relation("TaskBatchRecurrenceSelectedRecipient", fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([recurrenceId, userId])
+  @@index([userId])
+  @@map("task_batch_recurrence_recipient")
 }
 
 model Task {
@@ -170,7 +189,7 @@ model TaskRecurrence {
   anchorLocalWeekday       Int?
   anchorLocalTime          String
   nextOccurrenceAt         DateTime
-  reminderLeadMinutes      Int                          @default(1440)
+  reminderLeadMinutes      Int?
   isActive                 Boolean                      @default(true)
   broadcastAll             Boolean                      @default(false)
   distributionLeadMinutes  Int?

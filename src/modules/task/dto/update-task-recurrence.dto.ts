@@ -25,11 +25,14 @@ export class UpdateTaskRecurrenceDto {
   @MinLength(1)
   responsibleUserId?: string;
 
+  /**
+   * Explicit null disables future reminders; a number enables/updates them.
+   */
   @IsOptional()
   @IsInt()
   @Min(0)
   @Max(10_080)
-  reminderLeadMinutes?: number;
+  reminderLeadMinutes?: number | null;
 
   @IsOptional()
   @IsInt()

@@ -40,6 +40,7 @@ function editableSubmission(overrides: Record<string, unknown> = {}) {
     taskId: 'task-private',
     submittedById: 'member-a',
     version: 2,
+    editRevision: 0,
     submissionText: 'Original work summary',
     reviews: [],
     task: {
@@ -66,6 +67,7 @@ function responseSubmission(overrides: Record<string, unknown> = {}) {
       designation: null,
     },
     version: 2,
+    editRevision: 1,
     submissionText: 'Updated work summary',
     submittedAt: timestamp,
     createdAt: timestamp,
@@ -89,6 +91,9 @@ function createHarness(
         .mockResolvedValueOnce({ id: latestId }),
       findUnique: jestApi.fn().mockResolvedValue(selected),
       update: jestApi.fn().mockResolvedValue(selected),
+    },
+    taskSubmissionRevision: {
+      create: jestApi.fn().mockResolvedValue({}),
     },
     submissionAttachment: {
       count: jestApi.fn().mockResolvedValue(0),
@@ -149,9 +154,18 @@ describe('SubmissionService editing', () => {
         data: {
           submissionText: 'Updated work summary',
           lastEditedById: 'member-a',
+          editRevision: { increment: 1 },
         },
       }),
     );
+    expect(tx.taskSubmissionRevision.create).toHaveBeenCalledWith({
+      data: {
+        submissionId: 'submission-private',
+        revision: 1,
+        submissionText: 'Updated work summary',
+        authorId: 'member-a',
+      },
+    });
     expect(tx.activityLog.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         actorId: 'member-a',
@@ -159,11 +173,52 @@ describe('SubmissionService editing', () => {
         entityId: 'submission-private',
         metadata: {
           version: 2,
+          revision: 1,
           changedFields: ['submissionText'],
-          deadlineOverride: false,
         },
       }) as object,
     });
+  });
+
+  it('does not create a revision when the text is unchanged', async () => {
+    const context = editableSubmission({
+      task: {
+        status: TaskStatus.SUBMITTED,
+        dueAt: beforeDeadline,
+        assignments: [{ responsibleUserId: 'member-a' }],
+      },
+    });
+    const { service, tx } = createHarness(context);
+
+    await expect(
+      service.updateSubmission(
+        viewer(UserRole.MEMBER, 'member-a'),
+        '22222222-2222-4222-8222-222222222222',
+        { submissionText: 'Original work summary' },
+      ),
+    ).resolves.toBeDefined();
+    expect(tx.taskSubmission.update).not.toHaveBeenCalled();
+    expect(tx.taskSubmissionRevision.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale expectedRevision with CONCURRENT_MODIFICATION', async () => {
+    const { service, tx } = createHarness();
+
+    await service
+      .updateSubmission(
+        viewer(UserRole.MEMBER, 'member-a'),
+        '22222222-2222-4222-8222-222222222222',
+        { submissionText: 'Updated work summary', expectedRevision: 5 },
+      )
+      .then(() => fail('expected rejection'))
+      .catch((error: unknown) =>
+        expectCode(
+          error,
+          HttpStatus.CONFLICT,
+          APP_ERROR_CODE.CONCURRENT_MODIFICATION,
+        ),
+      );
+    expect(tx.taskSubmission.update).not.toHaveBeenCalled();
   });
 
   it('allows an Admin submitter who is still current Responsible', async () => {
@@ -212,7 +267,7 @@ describe('SubmissionService editing', () => {
       );
   });
 
-  it('lets Super Admin edit another user submission after deadline and records override', async () => {
+  it('denies a Super Admin editing another user submission', async () => {
     const context = editableSubmission({
       task: {
         status: TaskStatus.SUBMITTED,
@@ -222,32 +277,27 @@ describe('SubmissionService editing', () => {
     });
     const { service, tx } = createHarness(context);
 
-    await service.updateSubmission(
-      viewer(UserRole.SUPER_ADMIN, 'chief'),
-      '22222222-2222-4222-8222-222222222222',
-      { submissionText: 'Updated work summary' },
-    );
-
-    expect(tx.taskSubmission.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ lastEditedById: 'chief' }) as object,
-      }),
-    );
-    expect(tx.activityLog.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        metadata: expect.objectContaining({ deadlineOverride: true }) as object,
-      }) as object,
-    });
+    await service
+      .updateSubmission(
+        viewer(UserRole.SUPER_ADMIN, 'chief'),
+        '22222222-2222-4222-8222-222222222222',
+        { submissionText: 'Updated work summary' },
+      )
+      .then(() => fail('expected rejection'))
+      .catch((error: unknown) =>
+        expectCode(error, HttpStatus.FORBIDDEN, APP_ERROR_CODE.FORBIDDEN),
+      );
+    expect(tx.taskSubmission.update).not.toHaveBeenCalled();
   });
 
-  it('keeps a reviewed submission immutable for Super Admin', async () => {
+  it('keeps a reviewed submission immutable for its author', async () => {
     const { service } = createHarness(
       editableSubmission({ reviews: [{ id: 'review-private' }] }),
     );
 
     await service
       .updateSubmission(
-        viewer(UserRole.SUPER_ADMIN, 'chief'),
+        viewer(UserRole.MEMBER, 'member-a'),
         '22222222-2222-4222-8222-222222222222',
         { submissionText: 'Updated work summary' },
       )
@@ -269,7 +319,7 @@ describe('SubmissionService editing', () => {
 
     await service
       .updateSubmission(
-        viewer(UserRole.SUPER_ADMIN, 'chief'),
+        viewer(UserRole.MEMBER, 'member-a'),
         '22222222-2222-4222-8222-222222222222',
         { submissionText: 'Updated work summary' },
       )
@@ -433,7 +483,6 @@ describe('SubmissionService attachment editing', () => {
         metadata: {
           version: 2,
           fileCount: 1,
-          deadlineOverride: false,
         },
       }) as object,
     });

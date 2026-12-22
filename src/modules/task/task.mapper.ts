@@ -19,7 +19,7 @@ export interface TaskRecurrenceSummarySource {
   publicId: string;
   frequency: TaskRecurrenceSummary['frequency'];
   nextOccurrenceAt: Date;
-  reminderLeadMinutes: number;
+  reminderLeadMinutes: number | null;
   distributionLeadMinutes: number | null;
   isActive: boolean;
 }
@@ -31,7 +31,7 @@ export function mapTaskRecurrenceSummary(
     id: recurrence.publicId,
     frequency: recurrence.frequency,
     nextOccurrenceAt: recurrence.nextOccurrenceAt,
-    reminderLeadMinutes: recurrence.reminderLeadMinutes,
+    reminderLeadMinutes: recurrence.reminderLeadMinutes ?? null,
     distributionLeadMinutes: recurrence.distributionLeadMinutes ?? null,
     isActive: recurrence.isActive,
   };

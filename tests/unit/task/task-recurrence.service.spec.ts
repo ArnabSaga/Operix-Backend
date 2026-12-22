@@ -1125,3 +1125,29 @@ describe('TaskRecurrenceService current Team Admin authority', () => {
     expect(tx.taskRecurrence.update).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('TaskRecurrenceService reminder generation', () => {
+  it('creates no reminder for a new occurrence when the series reminder is disabled', async () => {
+    const recurrence = {
+      ...generationRecurrence(null),
+      reminderLeadMinutes: null,
+    };
+    const tx = generationTransaction(recurrence);
+    const service = new TaskRecurrenceService(
+      transactionPrisma(tx),
+      {
+        sendTaskAssignedEmail: jestApi.fn().mockResolvedValue(undefined),
+      } as never,
+      configService(),
+    );
+
+    await expect(service.reconcileRecurrence(recurrenceId, now)).resolves.toBe(
+      'generated',
+    );
+
+    const taskCreate = (
+      tx.task.create as unknown as { mock: { calls: unknown[][] } }
+    ).mock.calls[0]?.[0] as { data: Record<string, unknown> };
+    expect(taskCreate.data).not.toHaveProperty('reminder');
+  });
+});

@@ -305,6 +305,26 @@ describe('buildTaskListWhere visibility plumbing', () => {
     );
   });
 
+  it('filters upcoming deadlines after the viewer scope', () => {
+    const where = buildTaskListWhere(member, { upcoming: true }, fixedDate);
+
+    expect(where).toEqual({
+      AND: [
+        narrowMemberScope,
+        {
+          dueAt: { gte: fixedDate },
+          status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+        },
+      ],
+    });
+  });
+
+  it('ignores upcoming=false', () => {
+    expect(buildTaskListWhere(member, { upcoming: false }, fixedDate)).toEqual({
+      AND: [narrowMemberScope],
+    });
+  });
+
   it('never injects a claim predicate from unrelated filters', () => {
     const where = buildTaskListWhere(
       member,

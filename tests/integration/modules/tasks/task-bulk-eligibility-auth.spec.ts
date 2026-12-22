@@ -190,6 +190,7 @@ describe('bulk recipient diagnostics authorization', () => {
 
     const masked = {
       scope: 'TEAM',
+      recipientMode: 'EVERYONE',
       team: null,
       eligibility: {
         status: 'BLOCKED',
@@ -204,6 +205,8 @@ describe('bulk recipient diagnostics authorization', () => {
         blocked: [],
         blockedTruncated: false,
       },
+      recipients: [],
+      recipientsTruncated: false,
       reviewers: [],
       reviewersTruncated: false,
     };

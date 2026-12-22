@@ -5,6 +5,7 @@ import { TASK_ERROR_CODE } from '../../../src/modules/task/task.constant';
 import type { MailService } from '../../../src/shared/mail/mail.service';
 import type { OperixViewer } from '../../../src/shared/auth/viewer.interface';
 import {
+  TaskBatchRecipientMode,
   TaskBatchScope,
   TaskCompletionMode,
   TaskRecurrenceFrequency,
@@ -1038,6 +1039,129 @@ describe('TaskBulkService', () => {
   });
 });
 
+describe('TaskBulkService recipient modes and idempotency', () => {
+  it('rejects selected targeting without recipients and rejects selection ids for other modes', async () => {
+    const { service, transactionMock } = createHarness([]);
+
+    await expect(
+      service.createBulkTask(superAdminViewer, {
+        title: 'Selected batch',
+        dueAt,
+        scope: TaskBatchScope.GLOBAL,
+        recipientMode: TaskBatchRecipientMode.SELECTED_INDIVIDUALS,
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.BAD_REQUEST,
+      response: { code: 'VALIDATION_ERROR' },
+    });
+
+    await expect(
+      service.createBulkTask(superAdminViewer, {
+        title: 'Everyone with selection',
+        dueAt,
+        scope: TaskBatchScope.GLOBAL,
+        recipientMode: TaskBatchRecipientMode.EVERYONE,
+        recipientUserIds: ['11111111-1111-4111-8111-111111111111'],
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.BAD_REQUEST,
+      response: { code: 'VALIDATION_ERROR' },
+    });
+
+    await expect(
+      service.createBulkTask(superAdminViewer, {
+        title: 'Invalid id selection',
+        dueAt,
+        scope: TaskBatchScope.GLOBAL,
+        recipientMode: TaskBatchRecipientMode.SELECTED_INDIVIDUALS,
+        recipientUserIds: ['not-a-uuid'],
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.BAD_REQUEST,
+      response: { code: 'VALIDATION_ERROR' },
+    });
+    expect(transactionMock).not.toHaveBeenCalled();
+  });
+
+  it('persists selected recipient mode and selected users on the recurring series', async () => {
+    const selectedRecipient = {
+      ...recipient(UserRole.MEMBER, 'member-db'),
+      publicId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    };
+    const { service, tx } = createHarness([selectedRecipient]);
+
+    await service.createBulkTask(superAdminViewer, {
+      title: 'Weekly selected batch',
+      dueAt,
+      scope: TaskBatchScope.GLOBAL,
+      recipientMode: TaskBatchRecipientMode.SELECTED_INDIVIDUALS,
+      recipientUserIds: [selectedRecipient.publicId],
+      recurrence: { frequency: TaskRecurrenceFrequency.WEEKLY },
+    });
+
+    expect(tx.taskBatchRecurrence.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          recipientMode: TaskBatchRecipientMode.SELECTED_INDIVIDUALS,
+          selectedRecipients: {
+            create: [{ userId: 'member-db' }],
+          },
+        }) as Record<string, unknown>,
+      }),
+    );
+    expect(tx.taskBatch.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          recipientMode: TaskBatchRecipientMode.SELECTED_INDIVIDUALS,
+        }) as Record<string, unknown>,
+      }),
+    );
+  });
+
+  it('replays an existing idempotent batch without creating tasks or sending mail', async () => {
+    const { service, tx, sendTaskAssignedEmail } = createHarness([
+      recipient(UserRole.ADMIN, 'admin-db'),
+    ]);
+    tx.taskBatch.findUnique.mockResolvedValue({
+      publicId: 'existing-batch-public',
+      tasks: [
+        {
+          assignments: [{ responsibleUser: { role: UserRole.ADMIN } }],
+        },
+        {
+          assignments: [{ responsibleUser: { role: UserRole.MEMBER } }],
+        },
+      ],
+    });
+
+    const result = await service.createBulkTask(superAdminViewer, {
+      title: 'Retried batch',
+      dueAt,
+      scope: TaskBatchScope.GLOBAL,
+      idempotencyKey: 'retry-key-123456',
+    });
+
+    expect(result).toEqual({
+      batchId: 'existing-batch-public',
+      recipients: { total: 2, admins: 1, members: 1 },
+      createdTasks: 2,
+    });
+    expect(tx.taskBatch.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          createdById_idempotencyKey: {
+            createdById: 'chief-db',
+            idempotencyKey: 'retry-key-123456',
+          },
+        },
+      }),
+    );
+    expect(tx.taskBatch.create).not.toHaveBeenCalled();
+    expect(tx.task.create).not.toHaveBeenCalled();
+    expect(sendTaskAssignedEmail).not.toHaveBeenCalled();
+  });
+});
+
 describe('TaskBulkService.previewBulkRecipients', () => {
   it('answers a blocked Global preview without touching the database transaction', async () => {
     const { service, tx, transactionMock } = createHarness([]);
@@ -1046,6 +1170,7 @@ describe('TaskBulkService.previewBulkRecipients', () => {
       service.previewBulkRecipients(superAdminViewer, TaskBatchScope.GLOBAL),
     ).resolves.toEqual({
       scope: TaskBatchScope.GLOBAL,
+      recipientMode: TaskBatchRecipientMode.EVERYONE,
       team: null,
       eligibility: {
         status: 'BLOCKED',
@@ -1060,6 +1185,8 @@ describe('TaskBulkService.previewBulkRecipients', () => {
         blocked: [],
         blockedTruncated: false,
       },
+      recipients: [],
+      recipientsTruncated: false,
       reviewers: [],
       reviewersTruncated: false,
     });
@@ -1082,6 +1209,7 @@ describe('TaskBulkService.previewBulkRecipients', () => {
       service.previewBulkRecipients(superAdminViewer, TaskBatchScope.GLOBAL),
     ).resolves.toEqual({
       scope: TaskBatchScope.GLOBAL,
+      recipientMode: TaskBatchRecipientMode.EVERYONE,
       team: null,
       eligibility: {
         status: 'ELIGIBLE',
@@ -1096,6 +1224,30 @@ describe('TaskBulkService.previewBulkRecipients', () => {
         blocked: [],
         blockedTruncated: false,
       },
+      recipients: [
+        {
+          id: 'admin-db-public',
+          name: 'admin-db',
+          role: UserRole.ADMIN,
+          team: null,
+          designation: null,
+        },
+        {
+          id: 'member-db-public',
+          name: 'member-db',
+          role: UserRole.MEMBER,
+          team: { id: 'team-public', name: 'Team DB' },
+          designation: null,
+        },
+        {
+          id: 'teamless-member-db-public',
+          name: 'teamless-member-db',
+          role: UserRole.MEMBER,
+          team: null,
+          designation: null,
+        },
+      ],
+      recipientsTruncated: false,
       reviewers: [
         { id: 'chief-db', role: UserRole.SUPER_ADMIN, recipientCount: 2 },
         { id: 'admin-db', role: UserRole.ADMIN, recipientCount: 1 },
@@ -1144,6 +1296,7 @@ describe('TaskBulkService.previewBulkRecipients', () => {
       ),
     ).resolves.toEqual({
       scope: TaskBatchScope.TEAM,
+      recipientMode: TaskBatchRecipientMode.EVERYONE,
       team: null,
       eligibility: {
         status: 'BLOCKED',
@@ -1158,6 +1311,8 @@ describe('TaskBulkService.previewBulkRecipients', () => {
         blocked: [],
         blockedTruncated: false,
       },
+      recipients: [],
+      recipientsTruncated: false,
       reviewers: [],
       reviewersTruncated: false,
     });
@@ -1288,7 +1443,9 @@ function recurringTemplate(
     id: 'recurrence-db',
     createdById: superAdminViewer.userId,
     scope: TaskBatchScope.GLOBAL,
+    recipientMode: TaskBatchRecipientMode.EVERYONE,
     teamId: null,
+    selectedRecipients: [],
     categoryId: null,
     title: 'Weekly operations check',
     description: null,

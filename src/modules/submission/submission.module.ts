@@ -5,6 +5,7 @@ import { DocumentTextModule } from '../../shared/document-text/document-text.mod
 import { FileStorageModule } from '../../shared/file-storage/file-storage.module.js';
 import { OperixAuthModule } from '../auth/auth.module.js';
 import { ReviewController } from './review.controller.js';
+import { ReviewQueueController } from './review-queue.controller.js';
 import { ReviewService } from './review.service.js';
 import { SubmissionAiController } from './submission-ai.controller.js';
 import { SubmissionAiService } from './submission-ai.service.js';
@@ -26,6 +27,7 @@ import { TaskSubmissionController } from './task-submission.controller.js';
     SubmissionController,
     SubmissionAttachmentController,
     ReviewController,
+    ReviewQueueController,
     SubmissionAiController,
   ],
   providers: [SubmissionService, ReviewService, SubmissionAiService],

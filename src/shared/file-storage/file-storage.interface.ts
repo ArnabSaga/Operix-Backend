@@ -27,3 +27,14 @@ export interface FileStorageAdapter {
   destroy(storageKey: string): Promise<void>;
   download(storageKey: string): Promise<StorageDownload>;
 }
+
+/**
+ * Safe, non-secret capability report for clients. It describes the configured
+ * upload contract without exposing provider credentials or URLs.
+ */
+export interface FileStorageCapabilities {
+  enabled: boolean;
+  maxFiles: number;
+  maxFileSizeBytes: number;
+  allowedMimeTypes: string[];
+}

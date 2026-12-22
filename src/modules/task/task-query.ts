@@ -168,6 +168,20 @@ function buildTaskFilterConditions(
     });
   }
 
+  // Upcoming deadline rows are active Tasks with a future due date. The
+  // predicate is applied after the authorization scope so the panel can never
+  // count or expose unauthorized Tasks.
+  if (query.upcoming === true) {
+    conditions.push({
+      dueAt: {
+        gte: now,
+      },
+      status: {
+        notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED],
+      },
+    });
+  }
+
   if (query.q) {
     conditions.push({
       OR: [
