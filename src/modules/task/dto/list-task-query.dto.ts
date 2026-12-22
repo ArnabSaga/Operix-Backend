@@ -100,6 +100,26 @@ export class ListTaskQueryDto extends PaginationQueryDto {
   @MaxLength(100)
   q?: string;
 
+  /**
+   * Read-only deadline filter for the right-side "Upcoming Deadlines" panel.
+   * It selects active Tasks with a due date at or after the server's current
+   * time, so that panel is not derived from the currently visible table page.
+   */
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => {
+    if (value === 'true') {
+      return true;
+    }
+
+    if (value === 'false') {
+      return false;
+    }
+
+    return value;
+  })
+  @IsBoolean()
+  upcoming?: boolean;
+
   @IsOptional()
   @IsEnum(TaskSort)
   sort?: TaskSort;

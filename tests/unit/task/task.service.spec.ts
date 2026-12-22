@@ -214,10 +214,14 @@ describe('ListTaskQueryDto', () => {
   it('validates strict booleans and trims search text', () => {
     const valid = plainToInstance(ListTaskQueryDto, {
       overdue: 'true',
+      upcoming: 'true',
       q: ' batch ',
     });
     const invalidBoolean = plainToInstance(ListTaskQueryDto, {
       overdue: 'yes',
+    });
+    const invalidUpcoming = plainToInstance(ListTaskQueryDto, {
+      upcoming: 'soon',
     });
     const emptySearch = plainToInstance(ListTaskQueryDto, {
       q: '   ',
@@ -228,8 +232,10 @@ describe('ListTaskQueryDto', () => {
 
     expect(validateSync(valid)).toHaveLength(0);
     expect(valid.overdue).toBe(true);
+    expect(valid.upcoming).toBe(true);
     expect(valid.q).toBe('batch');
     expect(validateSync(invalidBoolean)).toHaveLength(1);
+    expect(validateSync(invalidUpcoming)).toHaveLength(1);
     expect(validateSync(emptySearch)).toHaveLength(1);
     expect(validateSync(longSearch)).toHaveLength(1);
   });
