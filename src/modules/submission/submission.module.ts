@@ -4,6 +4,7 @@ import { AiModule } from '../../shared/ai/ai.module.js';
 import { DocumentTextModule } from '../../shared/document-text/document-text.module.js';
 import { FileStorageModule } from '../../shared/file-storage/file-storage.module.js';
 import { OperixAuthModule } from '../auth/auth.module.js';
+import { NotificationModule } from '../notification/notification.module.js';
 import { ReviewController } from './review.controller.js';
 import { ReviewQueueController } from './review-queue.controller.js';
 import { ReviewService } from './review.service.js';
@@ -21,6 +22,7 @@ import { TaskSubmissionController } from './task-submission.controller.js';
     FileStorageModule,
     DocumentTextModule,
     AiModule,
+    NotificationModule,
   ],
   controllers: [
     TaskSubmissionController,

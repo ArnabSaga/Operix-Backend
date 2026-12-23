@@ -152,10 +152,42 @@ describe('Task-backed KPI workspace', () => {
         title: 'Close work',
         team: { publicId: 'a-public', name: 'Team A' },
         tasks: [
-          { task: { teamId: 'a-private', status: TaskStatus.COMPLETED } },
-          { task: { teamId: 'a-private', status: TaskStatus.IN_PROGRESS } },
-          { task: { teamId: 'a-private', status: TaskStatus.CANCELLED } },
-          { task: { teamId: 'b-private', status: TaskStatus.COMPLETED } },
+          {
+            task: {
+              publicId: 'task-1',
+              title: 'Completed task',
+              referenceCode: 'REF-1',
+              teamId: 'a-private',
+              status: TaskStatus.COMPLETED,
+            },
+          },
+          {
+            task: {
+              publicId: 'task-2',
+              title: 'Active task',
+              referenceCode: 'REF-2',
+              teamId: 'a-private',
+              status: TaskStatus.IN_PROGRESS,
+            },
+          },
+          {
+            task: {
+              publicId: 'task-3',
+              title: 'Cancelled task',
+              referenceCode: 'REF-3',
+              teamId: 'a-private',
+              status: TaskStatus.CANCELLED,
+            },
+          },
+          {
+            task: {
+              publicId: 'task-4',
+              title: 'Other team task',
+              referenceCode: 'REF-4',
+              teamId: 'b-private',
+              status: TaskStatus.COMPLETED,
+            },
+          },
         ],
       },
     ]);
@@ -164,10 +196,31 @@ describe('Task-backed KPI workspace', () => {
       {
         id: 'objective-public',
         title: 'Close work',
+        description: undefined,
         team: { id: 'a-public', name: 'Team A' },
         eligible: 2,
         completed: 1,
         progress: 50,
+        linkedTasks: [
+          {
+            id: 'task-1',
+            title: 'Completed task',
+            referenceCode: 'REF-1',
+            status: TaskStatus.COMPLETED,
+          },
+          {
+            id: 'task-2',
+            title: 'Active task',
+            referenceCode: 'REF-2',
+            status: TaskStatus.IN_PROGRESS,
+          },
+          {
+            id: 'task-3',
+            title: 'Cancelled task',
+            referenceCode: 'REF-3',
+            status: TaskStatus.CANCELLED,
+          },
+        ],
       },
     ]);
   });

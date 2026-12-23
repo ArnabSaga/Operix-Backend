@@ -1,17 +1,40 @@
 import { DateTime } from 'luxon';
-import { KpiTargetMetric } from '../../../generated/prisma/enums.js';
+import {
+  KpiTargetCadence,
+  KpiTargetMetric,
+} from '../../../generated/prisma/enums.js';
+import {
+  getBusinessPeriodHistory,
+  getBusinessPeriodKey,
+} from '../../shared/time/business-time.js';
 
 export const calendarMonth = (date: Date, timezone: string) =>
   DateTime.fromJSDate(date, { zone: timezone }).toFormat('yyyy-MM');
 
 export function monthWindow(period: string, timezone: string) {
-  const month = DateTime.fromISO(period, { zone: timezone }).startOf('month');
+  const history = getBusinessPeriodHistory(
+    period,
+    KpiTargetCadence.MONTHLY,
+    6,
+    timezone,
+  );
   return {
-    periods: Array.from({ length: 6 }, (_, index) =>
-      month.minus({ months: 5 - index }).toFormat('yyyy-MM'),
-    ),
-    start: month.minus({ months: 5 }).toJSDate(),
-    end: month.plus({ months: 1 }).toJSDate(),
+    periods: history.periods,
+    start: history.start,
+    end: history.endExclusive,
+  };
+}
+
+export function periodWindow(
+  period: string,
+  cadence: KpiTargetCadence,
+  timezone: string,
+) {
+  const history = getBusinessPeriodHistory(period, cadence, 6, timezone);
+  return {
+    periods: history.periods,
+    start: history.start,
+    endExclusive: history.endExclusive,
   };
 }
 
@@ -31,24 +54,25 @@ export const organizationScope = 'ORG';
 export const scopeKey = (teamId: string | null) =>
   teamId === null ? organizationScope : `TEAM:${teamId}`;
 
-export function completionCountsByMonth(
+export function completionCountsByPeriod(
   tasks: {
     teamId: string | null;
     completedAt: Date | null;
     dueAt: Date | null;
   }[],
   timezone: string,
+  cadence: KpiTargetCadence,
 ) {
   const counts = new Map<string, CompletionCounts>();
   for (const { teamId, completedAt, dueAt } of tasks) {
     if (!completedAt) continue;
-    const month = calendarMonth(completedAt, timezone);
+    const period = getBusinessPeriodKey(completedAt, cadence, timezone);
     const scopes =
       teamId === null
         ? [organizationScope]
         : [organizationScope, scopeKey(teamId)];
     for (const scope of scopes) {
-      const key = `${scope}/${month}`;
+      const key = `${scope}/${period}`;
       const current = counts.get(key) ?? emptyCounts();
       current.completed++;
       if (dueAt) {
@@ -59,6 +83,17 @@ export function completionCountsByMonth(
     }
   }
   return counts;
+}
+
+export function completionCountsByMonth(
+  tasks: {
+    teamId: string | null;
+    completedAt: Date | null;
+    dueAt: Date | null;
+  }[],
+  timezone: string,
+) {
+  return completionCountsByPeriod(tasks, timezone, KpiTargetCadence.MONTHLY);
 }
 
 const round = (value: number) => Number(value.toFixed(2));
@@ -82,6 +117,24 @@ export function compareTarget(
     attainment: actual === null ? null : round((100 * actual) / target),
     met: actual === null ? null : actual >= target,
   };
+}
+
+export type KpiUnavailableReason =
+  'FUTURE_PERIOD' | 'NO_COMPLETED_WITH_DEADLINE';
+
+export function targetUnavailableReason(
+  metric: KpiTargetMetric,
+  counts: CompletionCounts = emptyCounts(),
+  future = false,
+): KpiUnavailableReason | null {
+  if (future) return 'FUTURE_PERIOD';
+  if (
+    metric === KpiTargetMetric.ON_TIME_COMPLETION_RATE &&
+    counts.withDeadline === 0
+  ) {
+    return 'NO_COMPLETED_WITH_DEADLINE';
+  }
+  return null;
 }
 
 export function summarizeAttainment(rows: { met: boolean | null }[]) {

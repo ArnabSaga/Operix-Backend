@@ -81,6 +81,8 @@ import { generateTaskReferenceCode } from './task-reference.js';
 import { TaskRecurrenceService } from './task-recurrence.service.js';
 import { TaskDistributionService } from './task-distribution.service.js';
 import { taskSelect } from './task.select.js';
+import { PerformanceRecognitionService } from '../notification/performance-recognition.service.js';
+import { TeamRiskService } from '../notification/team-risk.service.js';
 
 const DIRECT_COMPLETION_AUTHORITY = {
   RESPONSIBLE: 'RESPONSIBLE',
@@ -109,6 +111,8 @@ export class TaskService {
     private readonly recurrenceService?: TaskRecurrenceService,
     private readonly distributionService?: TaskDistributionService,
     configService?: ConfigService<ApplicationConfiguration, true>,
+    private readonly teamRiskService?: TeamRiskService,
+    private readonly recognitionService?: PerformanceRecognitionService,
   ) {
     this.businessTimezone =
       configService?.get('app.businessTimezone', { infer: true }) ??
@@ -572,6 +576,7 @@ export class TaskService {
       },
     );
 
+    await this.reconcileTeamRiskBestEffort(taskId);
     return mapTaskResponse(updated, now);
   }
 
@@ -720,6 +725,7 @@ export class TaskService {
       { timeoutMs: TASK_ASSIGNMENT_TRANSACTION_TIMEOUT_MS },
     );
 
+    await this.reconcileTeamRiskBestEffort(taskId);
     return mapTaskResponse(updatedTask, cancelledAt);
   }
 
@@ -845,6 +851,7 @@ export class TaskService {
       throw mapAssignmentConflict(error);
     }
     await this.sendAssignmentBestEffort(result.mail);
+    await this.reconcileTeamRiskBestEffort(taskId);
     return result.task;
   }
 
@@ -1084,6 +1091,7 @@ export class TaskService {
     }
 
     await this.sendAssignmentBestEffort(result.mail);
+    await this.reconcileTeamRiskBestEffort(taskId);
     return result.task;
   }
 
@@ -1104,117 +1112,122 @@ export class TaskService {
     viewer: OperixViewer,
     taskId: string,
   ): Promise<SafeTaskResponse> {
-    return runSerializableTransaction(this.prisma, async (tx) => {
-      const releasedAt = new Date();
+    const released = await runSerializableTransaction(
+      this.prisma,
+      async (tx) => {
+        const releasedAt = new Date();
 
-      // The request snapshot is never authority: re-read the actor.
-      const actor = await tx.user.findFirst({
-        where: { id: viewer.userId, status: UserStatus.ACTIVE },
-        select: { id: true, role: true },
-      });
-      if (!actor) throw this.forbidden();
-
-      // Resolve through the same organization read scope the detail endpoint
-      // uses, so a Task the viewer may read but does not hold is a responsibility
-      // error, while a foreign TEAM Task stays an indistinguishable 404.
-      const task = await tx.task.findFirst({
-        where: {
-          AND: [
-            { publicId: taskId },
-            buildTaskReadScopeWhere(viewer, 'ORGANIZATION'),
-          ],
-        },
-        select: {
-          id: true,
-          title: true,
-          status: true,
-          scope: true,
-          startedAt: true,
-          recurrenceId: true,
-          allowSelfClaim: true,
-          createdById: true,
-        },
-      });
-      if (!task) throw this.taskNotFound();
-
-      // Exactly one active assignment must exist and it must be the actor's.
-      const activeAssignments = await tx.taskAssignment.findMany({
-        where: { taskId: task.id, unassignedAt: null },
-        select: { id: true, responsibleUserId: true, unassignedAt: true },
-        take: 2,
-      });
-      const current = activeAssignments[0];
-      if (
-        activeAssignments.length !== 1 ||
-        !current ||
-        !isCurrentResponsibleActor(actor.id, current)
-      ) {
-        throw this.notResponsible();
-      }
-
-      const eligibility = evaluateTaskRelease(task);
-      if (!eligibility.allowed) {
-        throw this.releaseNotAllowed(eligibility.reason);
-      }
-
-      // Conditional close of the active assignment: the partial unique index
-      // plus this guard make a second release of the same row a conflict, never
-      // a duplicate event.
-      const closed = await tx.taskAssignment.updateMany({
-        where: { id: current.id, unassignedAt: null },
-        data: { unassignedAt: releasedAt },
-      });
-      if (closed.count !== 1) throw this.releaseConflict();
-
-      // Conditional status transition keeps the accepted state machine linear.
-      const transitioned = await tx.task.updateMany({
-        where: { id: task.id, status: TaskStatus.ASSIGNED },
-        data: { status: TaskStatus.PENDING },
-      });
-      if (transitioned.count !== 1) throw this.releaseConflict();
-
-      // Fixed, system-generated history. No user-provided text can ever reach
-      // organization-visible history through this path.
-      await tx.taskStatusHistory.create({
-        data: {
-          taskId: task.id,
-          fromStatus: TaskStatus.ASSIGNED,
-          toStatus: TaskStatus.PENDING,
-          changedById: actor.id,
-          changedAt: releasedAt,
-          notes: 'Task released.',
-        },
-      });
-
-      // The releaser's identity already lives on ActivityLog.actor, so no
-      // internal identifier is serialized into metadata.
-      await writeActivity(tx, {
-        actorId: actor.id,
-        action: TASK_ACTIVITY.TASK_RELEASED,
-        entityType: 'TASK',
-        entityId: task.id,
-      });
-
-      // Notify the owner, never the releaser. No release email is required.
-      if (task.createdById !== actor.id) {
-        await createNotification(tx, {
-          receiverId: task.createdById,
-          actorId: actor.id,
-          type: TASK_NOTIFICATION.TASK_RELEASED,
-          title: 'Task released',
-          body: `"${task.title}" was released and is available again.`,
-          targetType: 'TASK',
-          targetId: task.id,
+        // The request snapshot is never authority: re-read the actor.
+        const actor = await tx.user.findFirst({
+          where: { id: viewer.userId, status: UserStatus.ACTIVE },
+          select: { id: true, role: true },
         });
-      }
+        if (!actor) throw this.forbidden();
 
-      const updated = await tx.task.findUnique({
-        where: { id: task.id },
-        select: taskSelect,
-      });
-      if (!updated) throw this.taskNotFound();
-      return mapTaskResponse(updated, releasedAt);
-    });
+        // Resolve through the same organization read scope the detail endpoint
+        // uses, so a Task the viewer may read but does not hold is a responsibility
+        // error, while a foreign TEAM Task stays an indistinguishable 404.
+        const task = await tx.task.findFirst({
+          where: {
+            AND: [
+              { publicId: taskId },
+              buildTaskReadScopeWhere(viewer, 'ORGANIZATION'),
+            ],
+          },
+          select: {
+            id: true,
+            title: true,
+            status: true,
+            scope: true,
+            startedAt: true,
+            recurrenceId: true,
+            allowSelfClaim: true,
+            createdById: true,
+          },
+        });
+        if (!task) throw this.taskNotFound();
+
+        // Exactly one active assignment must exist and it must be the actor's.
+        const activeAssignments = await tx.taskAssignment.findMany({
+          where: { taskId: task.id, unassignedAt: null },
+          select: { id: true, responsibleUserId: true, unassignedAt: true },
+          take: 2,
+        });
+        const current = activeAssignments[0];
+        if (
+          activeAssignments.length !== 1 ||
+          !current ||
+          !isCurrentResponsibleActor(actor.id, current)
+        ) {
+          throw this.notResponsible();
+        }
+
+        const eligibility = evaluateTaskRelease(task);
+        if (!eligibility.allowed) {
+          throw this.releaseNotAllowed(eligibility.reason);
+        }
+
+        // Conditional close of the active assignment: the partial unique index
+        // plus this guard make a second release of the same row a conflict, never
+        // a duplicate event.
+        const closed = await tx.taskAssignment.updateMany({
+          where: { id: current.id, unassignedAt: null },
+          data: { unassignedAt: releasedAt },
+        });
+        if (closed.count !== 1) throw this.releaseConflict();
+
+        // Conditional status transition keeps the accepted state machine linear.
+        const transitioned = await tx.task.updateMany({
+          where: { id: task.id, status: TaskStatus.ASSIGNED },
+          data: { status: TaskStatus.PENDING },
+        });
+        if (transitioned.count !== 1) throw this.releaseConflict();
+
+        // Fixed, system-generated history. No user-provided text can ever reach
+        // organization-visible history through this path.
+        await tx.taskStatusHistory.create({
+          data: {
+            taskId: task.id,
+            fromStatus: TaskStatus.ASSIGNED,
+            toStatus: TaskStatus.PENDING,
+            changedById: actor.id,
+            changedAt: releasedAt,
+            notes: 'Task released.',
+          },
+        });
+
+        // The releaser's identity already lives on ActivityLog.actor, so no
+        // internal identifier is serialized into metadata.
+        await writeActivity(tx, {
+          actorId: actor.id,
+          action: TASK_ACTIVITY.TASK_RELEASED,
+          entityType: 'TASK',
+          entityId: task.id,
+        });
+
+        // Notify the owner, never the releaser. No release email is required.
+        if (task.createdById !== actor.id) {
+          await createNotification(tx, {
+            receiverId: task.createdById,
+            actorId: actor.id,
+            type: TASK_NOTIFICATION.TASK_RELEASED,
+            title: 'Task released',
+            body: `"${task.title}" was released and is available again.`,
+            targetType: 'TASK',
+            targetId: task.id,
+          });
+        }
+
+        const updated = await tx.task.findUnique({
+          where: { id: task.id },
+          select: taskSelect,
+        });
+        if (!updated) throw this.taskNotFound();
+        return mapTaskResponse(updated, releasedAt);
+      },
+    );
+    await this.reconcileTeamRiskBestEffort(taskId);
+    return released;
   }
 
   async startTask(
@@ -1355,7 +1368,34 @@ export class TaskService {
           });
         });
     }
+    if (this.recognitionService) {
+      await this.recognitionService
+        .recordTaskCompletion({
+          taskId,
+          actorId: viewer.userId,
+          source: 'DIRECT',
+        })
+        .catch((error: unknown) => {
+          this.logger.warn('Task completion recognition failed.', {
+            eventId: taskId,
+            errorName: getErrorName(error),
+          });
+        });
+    }
+    await this.reconcileTeamRiskBestEffort(taskId);
     return result.task;
+  }
+
+  private async reconcileTeamRiskBestEffort(eventId: string) {
+    if (!this.teamRiskService) return;
+    try {
+      await this.teamRiskService.reconcile();
+    } catch (error: unknown) {
+      this.logger.warn('Team risk reconciliation failed.', {
+        eventId,
+        errorName: getErrorName(error),
+      });
+    }
   }
 
   private buildRedactionContext(

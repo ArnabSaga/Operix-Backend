@@ -13,6 +13,8 @@ import { TASK_ACTIVITY, TASK_NOTIFICATION } from './task.constant.js';
 import { TaskRecurrenceService } from './task-recurrence.service.js';
 import { TaskDistributionService } from './task-distribution.service.js';
 import { TaskBulkService } from './task-bulk.service.js';
+import { PerformanceRecognitionService } from '../notification/performance-recognition.service.js';
+import { TeamRiskService } from '../notification/team-risk.service.js';
 
 const REMINDER_BATCH_SIZE = 50;
 
@@ -26,6 +28,8 @@ export class TaskAutomationService {
     private readonly mailService: MailService,
     private readonly distributionService: TaskDistributionService,
     private readonly bulkService: TaskBulkService,
+    private readonly teamRiskService?: TeamRiskService,
+    private readonly recognitionService?: PerformanceRecognitionService,
   ) {}
 
   async run(now = new Date()) {
@@ -35,7 +39,20 @@ export class TaskAutomationService {
     const bulkRecurrences = await this.bulkService.reconcileDueRecurrences(now);
     const distributions =
       await this.distributionService.processDueDistributions(now);
-    return { reminders, recurrences, bulkRecurrences, distributions };
+    const risk = this.teamRiskService
+      ? await this.teamRiskService.reconcile(now)
+      : null;
+    const goals = this.recognitionService
+      ? await this.recognitionService.reconcileGoals(now)
+      : null;
+    return {
+      reminders,
+      recurrences,
+      bulkRecurrences,
+      distributions,
+      ...(risk ? { risk } : {}),
+      ...(goals ? { goals } : {}),
+    };
   }
 
   async processDueReminders(now: Date): Promise<{

@@ -96,6 +96,9 @@ function createSubmissionRecord(
     version: overrides.version ?? 1,
     task: {
       id: 'task-a',
+      publicId: 'task-public-a',
+      referenceCode: 'TASK-001',
+      title: 'Test task',
       status: overrides.status ?? TaskStatus.SUBMITTED,
       completionMode: TaskCompletionMode.REVIEW_REQUIRED,
       teamId: teamless ? null : (overrides.teamId ?? 'team-a'),
@@ -300,10 +303,17 @@ describe('ReviewService', () => {
           receiverId: 'member-a',
           actorId: 'admin-a',
           type: REVIEW_NOTIFICATION.TASK_APPROVED,
-          targetType: 'SUBMISSION',
-          targetId: 'submission-a',
+          title: 'Task completed successfully',
+          targetType: 'TASK',
+          targetId: 'task-a',
         }),
       }),
+    );
+    expect(tx.notification.create.mock.calls[0][0].data.body).toContain(
+      'TASK-001',
+    );
+    expect(tx.notification.create.mock.calls[0][0].data.body).toContain(
+      'Test task',
     );
   });
 

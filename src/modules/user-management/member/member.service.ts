@@ -14,6 +14,7 @@ import {
 } from '../../../shared/pagination/pagination.helper.js';
 import { TeamService } from '../../team/team.service.js';
 import { ConnectSubscriptionService } from '../../connect/realtime/connect-subscription.service.js';
+import { TeamRiskService } from '../../notification/team-risk.service.js';
 import { AccountProvisioningService } from '../account-provisioning.service.js';
 import {
   USER_MANAGEMENT_ACTIVITY,
@@ -46,6 +47,7 @@ export class MemberService {
     private readonly teamService: TeamService,
     private readonly mailService: MailService,
     private readonly connectSubscriptions: ConnectSubscriptionService,
+    private readonly teamRiskService?: TeamRiskService,
   ) {}
 
   async createMember(
@@ -272,6 +274,14 @@ export class MemberService {
     // closes the connections that already exist.
     if (outcome.revoked) {
       await this.connectSubscriptions.revokeUser(outcome.memberId);
+    }
+    if (this.teamRiskService) {
+      await this.teamRiskService.reconcile().catch((error: unknown) => {
+        this.logger.warn('Team risk reconciliation failed.', {
+          eventId: outcome.memberId,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        });
+      });
     }
 
     return outcome.response;

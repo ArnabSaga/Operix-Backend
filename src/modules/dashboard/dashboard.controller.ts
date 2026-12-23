@@ -45,6 +45,12 @@ export class DashboardController {
     return this.dashboardService.getKpiComparison(viewer);
   }
 
+  @Get('at-risk-teams')
+  @RequireRoles(UserRole.ADMIN)
+  getAtRiskTeams(@CurrentViewer() viewer: OperixViewer) {
+    return this.dashboardService.getAtRiskTeams(viewer);
+  }
+
   @Get('trends')
   @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.MEMBER)
   getTrends(

@@ -189,6 +189,20 @@ export async function cleanupWorkflowFixtures(
   });
   const promotionRequestIds = promotionRequests.map((request) => request.id);
 
+  const reports = await prisma.managementReport.findMany({
+    where: {
+      OR: [
+        { adminId: { in: userIds } },
+        ...(teamIds.length > 0 ? [{ teamId: { in: teamIds } }] : []),
+      ],
+    },
+    select: { id: true, versions: { select: { id: true } } },
+  });
+  const reportIds = reports.map((report) => report.id);
+  const reportVersionIds = reports.flatMap((report) =>
+    report.versions.map((version) => version.id),
+  );
+
   const entityIds = [
     ...taskIds,
     ...submissionIds,
@@ -196,10 +210,20 @@ export async function cleanupWorkflowFixtures(
     ...batchRecurrenceIds,
     ...batchIds,
     ...promotionRequestIds,
+    ...reportIds,
   ];
 
   await prisma.adminPromotionRequest.deleteMany({
     where: { id: { in: promotionRequestIds } },
+  });
+  await prisma.managementReportReview.deleteMany({
+    where: { reportVersionId: { in: reportVersionIds } },
+  });
+  await prisma.managementReportVersion.deleteMany({
+    where: { reportId: { in: reportIds } },
+  });
+  await prisma.managementReport.deleteMany({
+    where: { id: { in: reportIds } },
   });
   await prisma.notification.deleteMany({
     where: {
@@ -210,6 +234,27 @@ export async function cleanupWorkflowFixtures(
       ],
     },
   });
+  await prisma.kpiTarget.deleteMany({
+    where: {
+      OR: [
+        { editedById: { in: userIds } },
+        ...(teamIds.length > 0 ? [{ teamId: { in: teamIds } }] : []),
+      ],
+    },
+  });
+  await prisma.kpiObjective.deleteMany({
+    where: {
+      OR: [
+        { createdById: { in: userIds } },
+        ...(teamIds.length > 0 ? [{ teamId: { in: teamIds } }] : []),
+      ],
+    },
+  });
+  if (teamIds.length > 0) {
+    await prisma.teamRiskEpisode.deleteMany({
+      where: { teamId: { in: teamIds } },
+    });
+  }
   await prisma.activityLog.deleteMany({
     where: {
       OR: [

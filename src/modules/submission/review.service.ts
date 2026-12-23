@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { DateTime } from 'luxon';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import {
   TaskCompletionMode,
@@ -6,11 +8,14 @@ import {
   TaskStatus,
   UserRole,
 } from '../../../generated/prisma/enums.js';
+import type { ApplicationConfiguration } from '../../config/configuration.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { writeActivity } from '../../shared/activity/activity-write.js';
 import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
 import { runSerializableTransaction } from '../../shared/database/serializable-transaction.js';
 import { createNotification } from '../../shared/notification/notification-write.js';
+import { PerformanceRecognitionService } from '../notification/performance-recognition.service.js';
+import { TeamRiskService } from '../notification/team-risk.service.js';
 import type { CreateReviewDto } from './dto/create-review.dto.js';
 import { REVIEW_ACTIVITY, REVIEW_NOTIFICATION } from './review.constant.js';
 import type {
@@ -25,7 +30,19 @@ import {
 
 @Injectable()
 export class ReviewService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(ReviewService.name);
+  private readonly timezone: string;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    configService?: ConfigService<ApplicationConfiguration, true>,
+    private readonly recognitionService?: PerformanceRecognitionService,
+    private readonly teamRiskService?: TeamRiskService,
+  ) {
+    this.timezone =
+      configService?.get('app.businessTimezone', { infer: true }) ??
+      'Asia/Dhaka';
+  }
 
   /**
    * Authorized pending-review discovery.
@@ -114,132 +131,183 @@ export class ReviewService {
     dto: CreateReviewDto,
   ): Promise<SafeReviewResponse> {
     assertReviewAuthority(viewer);
+    let completed: { taskPublicId: string; memberId: string } | null = null;
 
-    return runSerializableTransaction(this.prisma, async (tx) => {
-      const submission = await resolveReviewableSubmission(
-        tx,
-        viewer,
-        submissionId,
-      );
+    const response = await runSerializableTransaction(
+      this.prisma,
+      async (tx) => {
+        const submission = await resolveReviewableSubmission(
+          tx,
+          viewer,
+          submissionId,
+        );
 
-      const reviewStartedAt = new Date();
+        const reviewStartedAt = new Date();
 
-      await tx.task.update({
-        where: {
-          id: submission.taskId,
-        },
-        data: {
-          status: TaskStatus.UNDER_REVIEW,
-        },
-        select: {
-          id: true,
-        },
-      });
+        await tx.task.update({
+          where: {
+            id: submission.taskId,
+          },
+          data: {
+            status: TaskStatus.UNDER_REVIEW,
+          },
+          select: {
+            id: true,
+          },
+        });
 
-      await tx.taskStatusHistory.create({
-        data: {
-          taskId: submission.taskId,
-          fromStatus: submission.task.status,
-          toStatus: TaskStatus.UNDER_REVIEW,
-          changedById: viewer.userId,
-          notes: 'Task review started.',
-          changedAt: reviewStartedAt,
-        },
-      });
+        await tx.taskStatusHistory.create({
+          data: {
+            taskId: submission.taskId,
+            fromStatus: submission.task.status,
+            toStatus: TaskStatus.UNDER_REVIEW,
+            changedById: viewer.userId,
+            notes: 'Task review started.',
+            changedAt: reviewStartedAt,
+          },
+        });
 
-      const decisionAt = createMonotonicDecisionDate(reviewStartedAt);
-      const review = await tx.taskReview.create({
-        data: {
-          submissionId: submission.id,
-          reviewerId: viewer.userId,
-          action: dto.action,
-          feedback: dto.feedback ?? null,
-          reviewedAt: decisionAt,
-        },
-        select: reviewSelect,
-      });
+        const decisionAt = createMonotonicDecisionDate(reviewStartedAt);
+        const review = await tx.taskReview.create({
+          data: {
+            submissionId: submission.id,
+            reviewerId: viewer.userId,
+            action: dto.action,
+            feedback: dto.feedback ?? null,
+            reviewedAt: decisionAt,
+          },
+          select: reviewSelect,
+        });
 
-      const finalStatus =
-        dto.action === TaskReviewAction.APPROVE
-          ? TaskStatus.COMPLETED
-          : TaskStatus.REVISION_REQUIRED;
-
-      await tx.task.update({
-        where: {
-          id: submission.taskId,
-        },
-        data: {
-          status: finalStatus,
-          completedAt:
-            dto.action === TaskReviewAction.APPROVE ? decisionAt : undefined,
-        },
-        select: {
-          id: true,
-        },
-      });
-
-      await tx.taskStatusHistory.create({
-        data: {
-          taskId: submission.taskId,
-          fromStatus: TaskStatus.UNDER_REVIEW,
-          toStatus: finalStatus,
-          changedById: viewer.userId,
-          notes:
-            dto.action === TaskReviewAction.APPROVE
-              ? 'Task approved.'
-              : 'Task revision requested.',
-          changedAt: decisionAt,
-        },
-      });
-
-      const activity =
-        dto.action === TaskReviewAction.APPROVE
-          ? REVIEW_ACTIVITY.TASK_APPROVED
-          : REVIEW_ACTIVITY.TASK_REVISION_REQUESTED;
-
-      await writeActivity(tx, {
-        actorId: viewer.userId,
-        action: activity,
-        entityType: 'TASK',
-        entityId: submission.taskId,
-        metadata: {
-          taskId: submission.taskId,
-          submissionId: submission.id,
-          reviewId: review.id,
-          version: submission.version,
-          action: dto.action,
-        },
-      });
-
-      await createNotification(tx, {
-        receiverId: submission.submittedById,
-        actorId: viewer.userId,
-        type:
+        const finalStatus =
           dto.action === TaskReviewAction.APPROVE
+            ? TaskStatus.COMPLETED
+            : TaskStatus.REVISION_REQUIRED;
+
+        await tx.task.update({
+          where: {
+            id: submission.taskId,
+          },
+          data: {
+            status: finalStatus,
+            completedAt:
+              dto.action === TaskReviewAction.APPROVE ? decisionAt : undefined,
+          },
+          select: {
+            id: true,
+          },
+        });
+
+        await tx.taskStatusHistory.create({
+          data: {
+            taskId: submission.taskId,
+            fromStatus: TaskStatus.UNDER_REVIEW,
+            toStatus: finalStatus,
+            changedById: viewer.userId,
+            notes:
+              dto.action === TaskReviewAction.APPROVE
+                ? 'Task approved.'
+                : 'Task revision requested.',
+            changedAt: decisionAt,
+          },
+        });
+
+        const activity =
+          dto.action === TaskReviewAction.APPROVE
+            ? REVIEW_ACTIVITY.TASK_APPROVED
+            : REVIEW_ACTIVITY.TASK_REVISION_REQUESTED;
+
+        await writeActivity(tx, {
+          actorId: viewer.userId,
+          action: activity,
+          entityType: 'TASK',
+          entityId: submission.taskId,
+          metadata: {
+            taskId: submission.taskId,
+            submissionId: submission.id,
+            reviewId: review.id,
+            version: submission.version,
+            action: dto.action,
+          },
+        });
+
+        const approved = dto.action === TaskReviewAction.APPROVE;
+        const referenceCode = submission.task.referenceCode || 'Task';
+        const taskTitle = submission.task.title;
+        await createNotification(tx, {
+          receiverId: submission.submittedById,
+          actorId: viewer.userId,
+          type: approved
             ? REVIEW_NOTIFICATION.TASK_APPROVED
             : REVIEW_NOTIFICATION.TASK_REVISION_REQUESTED,
-        title:
-          dto.action === TaskReviewAction.APPROVE
-            ? 'Task approved'
-            : 'Task revision requested',
-        body:
-          dto.action === TaskReviewAction.APPROVE
-            ? 'Your task submission has been approved.'
-            : 'Revision has been requested for your task submission.',
-        targetType: 'SUBMISSION',
-        targetId: submission.id,
-      });
+          title: approved
+            ? 'Task completed successfully'
+            : 'Revision requested',
+          body: approved
+            ? `Great work! Task ${referenceCode} (${taskTitle}) was completed on ${formatLocalDateTime(decisionAt, this.timezone)}, and your contribution has been recorded.`
+            : `Revision was requested for Task ${referenceCode} (${taskTitle}). Review the feedback and resubmit when ready.`,
+          targetType: approved ? 'TASK' : 'SUBMISSION',
+          targetId: approved ? submission.taskId : submission.id,
+        });
+        if (approved) {
+          completed = {
+            taskPublicId: submission.task.publicId,
+            memberId: submission.submittedById,
+          };
+        }
 
-      return {
-        submissionId: review.submission.publicId,
-        reviewer: { id: review.reviewer.publicId, name: review.reviewer.name },
-        action: review.action,
-        feedback: review.feedback,
-        reviewedAt: review.reviewedAt,
-        createdAt: review.createdAt,
-      };
-    });
+        return {
+          submissionId: review.submission.publicId,
+          reviewer: {
+            id: review.reviewer.publicId,
+            name: review.reviewer.name,
+          },
+          action: review.action,
+          feedback: review.feedback,
+          reviewedAt: review.reviewedAt,
+          createdAt: review.createdAt,
+        };
+      },
+    );
+
+    const completion = completed as {
+      taskPublicId: string;
+      memberId: string;
+    } | null;
+    if (completion) {
+      if (this.recognitionService) {
+        await this.recognitionService
+          .recordTaskCompletion({
+            taskId: completion.taskPublicId,
+            actorId: viewer.userId,
+            source: 'REVIEW',
+            memberId: completion.memberId,
+          })
+          .catch((error: unknown) => {
+            this.logger.warn('Task completion recognition failed.', {
+              eventId: completion.taskPublicId,
+              errorName: error instanceof Error ? error.name : 'UnknownError',
+            });
+          });
+      }
+      if (this.teamRiskService) {
+        await this.teamRiskService.reconcile().catch((error: unknown) => {
+          this.logger.warn('Team risk reconciliation failed.', {
+            eventId: completion.taskPublicId,
+            errorName: error instanceof Error ? error.name : 'UnknownError',
+          });
+        });
+      }
+    }
+
+    return response;
   }
+}
+
+function formatLocalDateTime(date: Date, timezone: string): string {
+  return DateTime.fromJSDate(date, { zone: 'utc' })
+    .setZone(timezone)
+    .toFormat('yyyy-LL-dd HH:mm');
 }
 
 function createMonotonicDecisionDate(reviewStartedAt: Date): Date {

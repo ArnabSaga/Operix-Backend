@@ -13,6 +13,7 @@ import {
 import type { PaginationInput } from '../../../shared/pagination/pagination.interface.js';
 import type { OperixViewer } from '../../../shared/auth/viewer.interface.js';
 import { ConnectSubscriptionService } from '../../connect/realtime/connect-subscription.service.js';
+import { TeamRiskService } from '../../notification/team-risk.service.js';
 import { AccountProvisioningService } from '../account-provisioning.service.js';
 import type {
   SafeUserResponse,
@@ -37,6 +38,7 @@ export class AdminService {
     private readonly provisioner: AccountProvisioningService,
     private readonly mailService: MailService,
     private readonly connectSubscriptions: ConnectSubscriptionService,
+    private readonly teamRiskService?: TeamRiskService,
   ) {}
 
   async createAdmin(
@@ -257,6 +259,14 @@ export class AdminService {
 
     if (outcome.revoked) {
       await this.connectSubscriptions.revokeUser(outcome.adminId);
+    }
+    if (this.teamRiskService) {
+      await this.teamRiskService.reconcile().catch((error: unknown) => {
+        this.logger.warn('Team risk reconciliation failed.', {
+          eventId: outcome.adminId,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        });
+      });
     }
 
     return outcome.response;

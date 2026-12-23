@@ -565,3 +565,46 @@ Product owner approval: ____________________ Date: ____________
    15 flows (125 screenshots, 3 recordings) plus 84 responsive/theme checks with
    zero overflow violations; real Cloudinary uploads, real SMTP transport, and
    Vercel cron delivery remain external blockers.
+
+## PERFORMANCE-INTELLIGENCE-F1 residual notes (2026-12-23)
+
+1. **Production migration is not applied.** The additive migration
+   `20261223090000_performance_intelligence_f1` was verified against fresh
+   disposable PostgreSQL only; production still requires backup, review and an
+   authorized `pnpm prisma:deploy`. Rollback is forward-only by default (restore
+   backup or add a reviewed compensating migration); no destructive production
+   database operation was performed.
+2. **Deadline-crossing alert precision depends on scheduler cadence.** The
+   existing Vercel cron remains daily `0 0 * * *` (00:00 UTC); `TaskAutomationService.run`
+   now reconciles Team risk and current-period goals, and key mutations trigger
+   event-driven reconciliation, but a deadline crossing with no Task/Team/user
+   mutation waits for the scheduler (or a future authorized cadence/external
+   trigger). Login hydration also lazily syncs the viewing Admin's Teams' risk
+   episodes/alerts.
+3. **In-app notifications only.** Team at-risk, overdue Task, completion
+   recognition and goal achievement notifications use the existing in-app
+   Notification model. No new SMTP/email, Connect DM or push delivery was added
+   or verified.
+4. **Risk episode/login dismissal is session-scoped.** The login alert's
+   one-presentation-per-session behavior is client `sessionStorage` keyed by
+   viewer + rotated login session id; dismissing does not persist server-side.
+   Clearing storage or a new login can present an unchanged unresolved episode.
+5. **Goal achievement history is derived, not a separate ledger.** Weekly/monthly
+   achievement state is computed from persisted Task completions, `completedAt`
+   and current target definitions; there is no separate achievements table.
+   Editing a target changes the current definition, while Activity and sent
+   notifications preserve what was previously recorded. No `Consistent
+   Contributor` category was added because no approved threshold exists; the
+   existing Top Contributors leaderboard remains the contribution-volume view.
+6. **On-time rate truthfully stays unavailable without deadlines.** A configured
+   `ON_TIME_COMPLETION_RATE` target returns `actual: null` with
+   `NO_COMPLETED_WITH_DEADLINE` when completed Tasks in the period lack recorded
+   deadlines, and future periods return `FUTURE_PERIOD`; it is never rendered as
+   0%. Zero configured targets remain rejected by existing validation.
+7. **Browser and provider verification are local/synthetic.** Playwright passed
+   38 checks / 14 screenshots against isolated local backend/frontend and
+   disposable PostgreSQL with synthetic data; live Vercel/Neon, Cloudinary,
+   SMTP, staging HTTPS/cookies, cross-browser matrix and Connect acceptance were
+   not performed or verified.
+8. **Insights are rule-based.** KPI insights/recommendations are deterministic
+   comparisons of visible measurements and do not call Gemini/AI providers.

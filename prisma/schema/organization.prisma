@@ -17,10 +17,29 @@ model Team {
   registrationRequests RegistrationRequest[]
   kpiObjectives KpiObjective[]
   kpiTargets KpiTarget[]
+  riskEpisodes TeamRiskEpisode[]
   chatChannels ChatChannel[] @relation("TeamChatChannels")
 
   @@index([adminId])
   @@map("team")
+}
+
+model TeamRiskEpisode {
+  id               String    @id @default(cuid())
+  publicId         String    @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  teamId           String
+  activeEpisodeKey String?   @unique @map("active_episode_key")
+  startedAt        DateTime  @default(now())
+  lastEvaluatedAt  DateTime  @default(now())
+  lastOverdueTasks Int       @default(0)
+  active           Boolean   @default(true)
+  resolvedAt       DateTime?
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Restrict)
+
+  @@index([teamId, active])
+  @@index([active, lastEvaluatedAt])
+  @@map("team_risk_episode")
 }
 
 model TeamMember {

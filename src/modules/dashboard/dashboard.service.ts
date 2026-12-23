@@ -17,10 +17,14 @@ import {
   createPaginationMeta,
   normalizePagination,
 } from '../../shared/pagination/pagination.helper.js';
-import { getBusinessMonthWindow } from '../../shared/time/business-time.js';
+import {
+  getBusinessMonthKey,
+  getBusinessMonthWindow,
+} from '../../shared/time/business-time.js';
 import type { BusinessMonthWindow } from '../../shared/time/business-time.js';
 import { ActivityService } from '../activity/activity.service.js';
 import { NotificationService } from '../notification/notification.service.js';
+import { TeamRiskService } from '../notification/team-risk.service.js';
 import {
   calculatePerformanceMetrics,
   calculateWorkloadMetrics,
@@ -128,10 +132,22 @@ export class DashboardService {
     private readonly activityService: ActivityService,
     private readonly notificationService: NotificationService,
     configService: ConfigService<ApplicationConfiguration, true>,
+    private readonly teamRiskService?: TeamRiskService,
   ) {
     this.businessTimezone = configService.get('app.businessTimezone', {
       infer: true,
     });
+  }
+
+  async getAtRiskTeams(viewer: OperixViewer, now = new Date()) {
+    if (!this.teamRiskService) {
+      throw new AppException(
+        HttpStatus.FORBIDDEN,
+        APP_ERROR_CODE.FORBIDDEN,
+        'Team risk service is unavailable.',
+      );
+    }
+    return this.teamRiskService.getAdminRiskTeams(viewer, now);
   }
 
   async getOverview(viewer: OperixViewer): Promise<DashboardOverviewResponse> {
@@ -794,6 +810,17 @@ export class DashboardService {
       this.activityService.listPreview(viewer, DASHBOARD_RECENT_LIMIT),
     ]);
     const kpis = calculateTaskKpis(tasks, now);
+    const managementReportBreakdown = {
+      period: getBusinessMonthKey(now, this.businessTimezone),
+      start: monthWindow.start,
+      endExclusive: monthWindow.endExclusive,
+      timezone: this.businessTimezone,
+      total: Object.values(monthlyReportStatusCounts).reduce(
+        (total, count) => total + count,
+        0,
+      ),
+      counts: monthlyReportStatusCounts,
+    };
 
     return {
       role: viewer.role,
@@ -815,6 +842,7 @@ export class DashboardService {
       // The breakdown is scoped to the current business month. Pending-review
       // KPIs above stay live so unfinished reports never disappear on the 1st.
       managementReportStatusCounts: monthlyReportStatusCounts,
+      managementReportBreakdown,
       recentActivity,
       context: this.createContext(viewer, now),
     };

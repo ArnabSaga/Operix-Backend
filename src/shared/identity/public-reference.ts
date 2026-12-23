@@ -29,6 +29,7 @@ export async function resolvePublicReference(
         )?.publicId ?? null
       );
     case 'TEAM':
+    case 'TEAM_RISK':
       if (!canResolve('team')) return null;
       return (
         (

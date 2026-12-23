@@ -52,6 +52,15 @@ export interface DashboardKpiComparisonResponse extends DashboardResponseBase {
 
 export type ReportStatusCounts = Record<ManagementReportStatus, number>;
 
+export interface ManagementReportBreakdown {
+  period: string;
+  start: Date;
+  endExclusive: Date;
+  timezone: string;
+  total: number;
+  counts: ReportStatusCounts;
+}
+
 export interface SuperAdminDashboardOverview extends DashboardResponseBase {
   kpis: {
     totalAdmins: number;
@@ -69,6 +78,7 @@ export interface SuperAdminDashboardOverview extends DashboardResponseBase {
   };
   taskStatusCounts: StatusCounts;
   managementReportStatusCounts: ReportStatusCounts;
+  managementReportBreakdown?: ManagementReportBreakdown;
   recentActivity: SafeActivityResponse[];
 }
 

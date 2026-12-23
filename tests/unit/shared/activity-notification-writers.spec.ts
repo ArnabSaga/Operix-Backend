@@ -144,4 +144,34 @@ describe('createNotification', () => {
       },
     });
   });
+
+  it('uses a unique dedupeKey with createMany skipDuplicates for idempotent notifications', async () => {
+    const createMany = jestApi.fn().mockResolvedValue({ count: 1 });
+    const tx = {
+      notification: { createMany },
+    } as unknown as PrismaTransactionClient;
+
+    const created = await createNotification(tx, {
+      receiverId: 'member-a',
+      actorId: null,
+      type: 'TEAM_AT_RISK',
+      title: 'Team at risk: overdue tasks',
+      body: 'Team A has 1 overdue Task.',
+      targetType: 'TEAM_RISK',
+      targetId: 'team-a',
+      dedupeKey: 'team-risk:episode-1:admin-a',
+    });
+
+    expect(created).toBe(true);
+    expect(createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          receiverId: 'member-a',
+          type: 'TEAM_AT_RISK',
+          dedupeKey: 'team-risk:episode-1:admin-a',
+        }),
+      ],
+      skipDuplicates: true,
+    });
+  });
 });

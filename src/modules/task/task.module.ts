@@ -4,6 +4,7 @@ import { AiModule } from '../../shared/ai/ai.module.js';
 import { FileStorageModule } from '../../shared/file-storage/file-storage.module.js';
 import { MailModule } from '../../shared/mail/mail.module.js';
 import { OperixAuthModule } from '../auth/auth.module.js';
+import { NotificationModule } from '../notification/notification.module.js';
 import { TaskAttachmentController } from './task-attachment.controller.js';
 import { TaskAttachmentService } from './task-attachment.service.js';
 import { TaskController } from './task.controller.js';
@@ -27,6 +28,7 @@ import { TaskBulkService } from './task-bulk.service.js';
     MailModule,
     FileStorageModule,
     AiModule,
+    NotificationModule,
   ],
   controllers: [
     // Static `tasks/bulk` routes are registered before parameterized `tasks/:id`

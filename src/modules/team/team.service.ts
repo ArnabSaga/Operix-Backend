@@ -36,12 +36,14 @@ import type {
 } from './team.interface.js';
 import { mapTeamResponse } from './team.mapper.js';
 import { ConnectSubscriptionService } from '../connect/realtime/connect-subscription.service.js';
+import { TeamRiskService } from '../notification/team-risk.service.js';
 
 @Injectable()
 export class TeamService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly connectSubscriptions: ConnectSubscriptionService,
+    private readonly teamRiskService?: TeamRiskService,
   ) {}
 
   async createTeam(
@@ -412,6 +414,7 @@ export class TeamService {
       outcome.previousAdminId,
       outcome.teamInternalId,
     );
+    await this.reconcileTeamRiskBestEffort(outcome.teamInternalId);
 
     return outcome.response;
   }
@@ -422,84 +425,89 @@ export class TeamService {
     dto: AssignMemberDto,
   ): Promise<SafeTeamResponse> {
     try {
-      return await runSerializableTransaction(this.prisma, async (tx) => {
-        const team = await this.findTeamWithAdminByPublicId(tx, teamId);
-        this.assertTeamHasActiveAdmin(team);
+      const assigned = await runSerializableTransaction(
+        this.prisma,
+        async (tx) => {
+          const team = await this.findTeamWithAdminByPublicId(tx, teamId);
+          this.assertTeamHasActiveAdmin(team);
 
-        const member = await tx.user.findFirst({
-          where: {
-            publicId: dto.memberId,
-            role: UserRole.MEMBER,
-          },
-          select: {
-            id: true,
-            status: true,
-            teamMembership: {
-              select: {
-                id: true,
+          const member = await tx.user.findFirst({
+            where: {
+              publicId: dto.memberId,
+              role: UserRole.MEMBER,
+            },
+            select: {
+              id: true,
+              status: true,
+              teamMembership: {
+                select: {
+                  id: true,
+                },
               },
             },
-          },
-        });
+          });
 
-        if (!member) {
-          throw this.memberNotFound();
-        }
+          if (!member) {
+            throw this.memberNotFound();
+          }
 
-        if (member.status !== UserStatus.ACTIVE) {
-          throw new AppException(
-            HttpStatus.CONFLICT,
-            TEAM_ERROR_CODE.TARGET_MEMBER_NOT_ACTIVE,
-            'Target Member is not active.',
-          );
-        }
+          if (member.status !== UserStatus.ACTIVE) {
+            throw new AppException(
+              HttpStatus.CONFLICT,
+              TEAM_ERROR_CODE.TARGET_MEMBER_NOT_ACTIVE,
+              'Target Member is not active.',
+            );
+          }
 
-        if (member.teamMembership) {
-          throw new AppException(
-            HttpStatus.CONFLICT,
-            TEAM_ERROR_CODE.MEMBER_ALREADY_ASSIGNED,
-            'Member is already assigned to a team.',
-          );
-        }
+          if (member.teamMembership) {
+            throw new AppException(
+              HttpStatus.CONFLICT,
+              TEAM_ERROR_CODE.MEMBER_ALREADY_ASSIGNED,
+              'Member is already assigned to a team.',
+            );
+          }
 
-        await tx.teamMember.create({
-          data: {
-            teamId: team.id,
-            memberId: member.id,
-          },
-        });
+          await tx.teamMember.create({
+            data: {
+              teamId: team.id,
+              memberId: member.id,
+            },
+          });
 
-        await writeActivity(tx, {
-          actorId: viewer.userId,
-          action: TEAM_ACTIVITY.MEMBER_ASSIGNED_TO_TEAM,
-          entityType: 'TEAM',
-          entityId: team.id,
-          metadata: {
-            memberId: member.id,
-            teamId: team.id,
-            adminId: team.adminId,
-          },
-        });
+          await writeActivity(tx, {
+            actorId: viewer.userId,
+            action: TEAM_ACTIVITY.MEMBER_ASSIGNED_TO_TEAM,
+            entityType: 'TEAM',
+            entityId: team.id,
+            metadata: {
+              memberId: member.id,
+              teamId: team.id,
+              adminId: team.adminId,
+            },
+          });
 
-        await createNotification(tx, {
-          receiverId: member.id,
-          actorId: viewer.userId,
-          type: TEAM_NOTIFICATION.MEMBER_ASSIGNED_TO_TEAM,
-          title: 'Team assignment updated',
-          body: 'You have been assigned to a team.',
-          targetType: 'TEAM',
-          targetId: team.id,
-        });
+          await createNotification(tx, {
+            receiverId: member.id,
+            actorId: viewer.userId,
+            type: TEAM_NOTIFICATION.MEMBER_ASSIGNED_TO_TEAM,
+            title: 'Team assignment updated',
+            body: 'You have been assigned to a team.',
+            targetType: 'TEAM',
+            targetId: team.id,
+          });
 
-        const assignedTeam = await tx.team.findUniqueOrThrow({
-          where: {
-            id: team.id,
-          },
-          select: teamSelect,
-        });
+          const assignedTeam = await tx.team.findUniqueOrThrow({
+            where: {
+              id: team.id,
+            },
+            select: teamSelect,
+          });
 
-        return mapTeamResponse(assignedTeam);
-      });
+          return mapTeamResponse(assignedTeam);
+        },
+      );
+      await this.reconcileTeamRiskBestEffort(teamId);
+      return assigned;
     } catch (error) {
       throw mapAssignmentRace(error);
     }
@@ -616,10 +624,23 @@ export class TeamService {
         outcome.memberId,
         outcome.previousTeamId,
       );
+      await this.reconcileTeamRiskBestEffort(outcome.previousTeamId);
+      await this.reconcileTeamRiskBestEffort(targetTeamId);
 
       return outcome.response;
     } catch (error) {
       throw mapTransferRace(error);
+    }
+  }
+
+  private async reconcileTeamRiskBestEffort(eventId: string) {
+    if (!this.teamRiskService) return;
+    try {
+      await this.teamRiskService.reconcile();
+    } catch {
+      // Risk reconciliation is best-effort after the Team mutation commits and
+      // must never turn a committed membership/admin change into an error.
+      void eventId;
     }
   }
 

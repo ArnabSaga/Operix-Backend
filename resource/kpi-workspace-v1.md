@@ -30,3 +30,26 @@ recommended actions are derived from visible measurements and are advisory
 only. They do not call an AI provider or change Tasks or targets automatically.
 The Leaderboard continues to use the scoped, fixed-window Top Contributors
 endpoint; it does not introduce a personnel KPI score.
+
+## PERFORMANCE-INTELLIGENCE-F1 addendum (2026-12-23)
+
+- `GET /api/v1/kpi/workspace` remains monthly; additive fields:
+  `currentWeek`, objective `description` / scoped `linkedTasks`, target
+  `cadence` / `unavailableReason` / `goalAchieved`.
+- `POST /api/v1/kpi/objectives` accepts optional `description`.
+- `PATCH /api/v1/kpi/objectives/:objectiveId` (`SUPER_ADMIN`): optional
+  `title`, `description`, `taskIds`; replaces linked Tasks transactionally and
+  emits `KPI_OBJECTIVE_UPDATED` Activity.
+- `PUT /api/v1/kpi/targets` accepts optional `cadence` (`MONTHLY` default,
+  `WEEKLY` ISO week `YYYY-Www`); closed periods are immutable.
+- `GET /api/v1/kpi/periods?cadence=MONTHLY|WEEKLY&period=...&teamId=...`
+  returns selected-period targets with `remaining`, `goalAchieved`,
+  `unavailableReason` and six-period `history` in `Asia/Dhaka` (Monday-based
+  half-open weeks, calendar half-open months).
+- `GET /api/v1/dashboard/at-risk-teams` (`ADMIN`) returns live canonical
+  at-risk Teams for the viewer with episode id, overdue/active counts and
+  percentage; Team risk episodes and notifications are deduplicated by
+  persisted unique keys.
+- Super Admin overview adds `managementReportBreakdown` with current-month
+  business window, total and status counts; existing
+  `managementReportStatusCounts` remains for compatibility.

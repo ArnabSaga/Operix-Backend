@@ -608,3 +608,75 @@ frontend integration notes and residual limitations.
   (7 viewports, light/dark) with zero horizontal overflow violations. Live
   Cloudinary upload, real SMTP delivery, Vercel cron invocation, and production
   migration/deployment remain unverified.
+
+## PERFORMANCE-INTELLIGENCE-F1 canonical decisions (2026-12-23)
+
+- **KPI configuration and scope.** `GET /kpi/workspace` now returns additive
+  `currentWeek`, objective `description` and scoped `linkedTasks`, and per-target
+  `cadence`, `unavailableReason` and `goalAchieved`. `POST /kpi/objectives`
+  accepts optional `description`; `PATCH /api/v1/kpi/objectives/:objectiveId`
+  (`SUPER_ADMIN` only) updates title/description/linked Tasks atomically.
+  `PUT /kpi/targets` accepts optional `cadence` (`MONTHLY` default, `WEEKLY`);
+  closed weeks and closed months remain immutable. Existing validation keeps
+  targets positive (zero target unsupported), actual zero measurable, and
+  missing/no-deadline measurements `null` with an explicit reason.
+- **Period tracking.** New `GET /api/v1/kpi/periods?cadence=WEEKLY|MONTHLY&period=...&teamId=...`
+  returns selected-period targets (target, actual, variance, attainment,
+  remaining, `goalAchieved`, `unavailableReason`) and six-period history in
+  `Asia/Dhaka`. Weeks are Monday 00:00 to next Monday 00:00 half-open; months are
+  first-day 00:00 to next month 00:00 half-open. Rollover is query-window based;
+  Tasks and `completedAt` are never reset. Recurring Task occurrences count as
+  their persisted Task rows. Future periods return unavailable rather than zero.
+- **Management Reports breakdown.** Super Admin overview adds additive
+  `managementReportBreakdown` (`period`, `start`, `endExclusive`, `timezone`,
+  `total`, `counts`) scoped to current business-month `createdAt`, matching PRD
+  42.1. Frontend renders total/share and an explanatory empty state for total
+  zero. Open-work report counters remain live and unscoped by month.
+- **Canonical Team risk.** Risk remains "at least one derived-overdue Task in the
+  Team": `dueAt < now AND status NOT IN (COMPLETED, CANCELLED)`. Persisted
+  `TeamRiskEpisode` uses unique `activeEpisodeKey = teamId` while active and
+  clears it on resolution so re-entry is a new episode. Active Team Admin risk
+  notifications use `TEAM_AT_RISK`/`TEAM_RISK`; Member overdue notifications use
+  `TASK_OVERDUE`/`TASK`. Notification `dedupeKey` (unique, nullable) makes
+  scheduler and concurrent reconciliation idempotent. `GET
+  /api/v1/dashboard/at-risk-teams` is `ADMIN`-only, computes live canonical risk,
+  lazily syncs viewer Teams' episodes/notifications and returns episode ids/counts
+  for the login alert. Risk changes are reconciled on Task complete/cancel/update/
+  assignment/claim/release, review approval, Team admin/member/transfer changes,
+  member/admin status changes, and scheduler runs.
+- **Login alert.** Dashboard shell shows an authorized Admin one accessible
+  dismissible modal per risk episode per browser login session using
+  `sessionStorage` keyed by viewer + login session id; the id rotates on sign-in
+  and clears on sign-out. Same episode does not reopen on reload/navigation; a new
+  episode or later login can present again. `TEAM_RISK` notifications deep-link
+  to `/tasks?overdue=1`, and the Tasks page applies the URL overdue filter.
+- **Completion recognition and goals.** Direct completion and review approval
+  create idempotent completion feedback/Team Admin updates and evaluate
+  configured `COMPLETED_TASKS`/`ON_TIME_COMPLETION_RATE` targets for the Task's
+  weekly/monthly period and scope. Review approval keeps the existing approval
+  notification type with Task title/reference/completion time and `TASK` target;
+  revision requests never create completion recognition. Goal achievement
+  notifications (`GOAL_ACHIEVED`) are one per target/recipient/period and are
+  also reconciled by the scheduler for current periods. Member direct-complete
+  toast fires only after a committed `COMPLETED` transition; submission toasts
+  confirm awaiting review and never claim completion.
+- **Scheduler.** `TaskAutomationService.run` runs existing reminders/recurrence/
+  bulk/distribution then Team risk reconciliation and current-period goal
+  reconciliation. `vercel.json` cadence is unchanged (daily 00:00 UTC); timely
+  deadline-crossing notifications therefore depend on scheduler cadence or an
+  authorized cadence change.
+- **Migration (additive).** `20261223090000_performance_intelligence_f1` adds
+  `KpiObjective.description`, `KpiTarget.cadence` + widened period + compound
+  unique, `Notification.dedupeKey` unique, and `TeamRiskEpisode`. Existing
+  monthly targets default `MONTHLY`. Verified on fresh disposable PostgreSQL
+  (all migrations applied); production migration/deployment not performed.
+- **Verification:** backend unit **146 suites / 1,367 tests**; backend disposable
+  PostgreSQL integration **56 suites / 415 tests**; frontend **238 files / 2,347
+  tests**; backend/frontend typecheck, lint, format check, build, Prisma
+  validate/generate pass. Local synthetic Playwright browser verification passed
+  **38 checks / 14 screenshots** with zero unexpected console errors covering
+  login risk alert/dismissal, overdue deep link, Team at-risk card, KPI objective
+  create/edit/persistence, monthly/weekly previous-period goal tracking, report
+  breakdown, direct-completion toast, review submission confirmation, member/admin
+  notification inboxes, mobile 390px no-overflow and theme toggle. Live
+  Vercel/Neon/Cloudinary/SMTP/staging HTTPS/Connect remain unverified.

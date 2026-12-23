@@ -2,6 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  Param,
+  Patch,
   Post,
   Put,
   Query,
@@ -15,10 +17,13 @@ import { OperixRoleGuard } from '../../shared/auth/operix-role.guard.js';
 import { RequireRoles } from '../../shared/auth/require-roles.decorator.js';
 import { ViewerContextGuard } from '../../shared/auth/viewer-context.guard.js';
 import type { OperixViewer } from '../../shared/auth/viewer.interface.js';
+import { PublicIdPipe } from '../../shared/identity/public-id.pipe.js';
 import {
   CreateKpiObjectiveDto,
+  ReadKpiPeriodDto,
   ReadKpiWorkspaceDto,
   SetKpiTargetDto,
+  UpdateKpiObjectiveDto,
 } from './kpi.dto.js';
 import { KpiService } from './kpi.service.js';
 
@@ -37,6 +42,15 @@ export class KpiController {
     return this.kpi.read(viewer, query);
   }
 
+  @Get('periods')
+  @RequireRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  readPeriods(
+    @CurrentViewer() viewer: OperixViewer,
+    @Query() query: ReadKpiPeriodDto,
+  ) {
+    return this.kpi.readPeriods(viewer, query);
+  }
+
   @Post('objectives')
   @RequireRoles(UserRole.SUPER_ADMIN)
   createObjective(
@@ -44,6 +58,16 @@ export class KpiController {
     @Body() input: CreateKpiObjectiveDto,
   ) {
     return this.kpi.createObjective(viewer, input);
+  }
+
+  @Patch('objectives/:objectiveId')
+  @RequireRoles(UserRole.SUPER_ADMIN)
+  updateObjective(
+    @CurrentViewer() viewer: OperixViewer,
+    @Param('objectiveId', PublicIdPipe) objectiveId: string,
+    @Body() input: UpdateKpiObjectiveDto,
+  ) {
+    return this.kpi.updateObjective(viewer, objectiveId, input);
   }
 
   @Put('targets')

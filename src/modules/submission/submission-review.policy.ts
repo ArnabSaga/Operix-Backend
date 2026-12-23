@@ -33,6 +33,7 @@ export const reviewableSubmissionSelect = {
     select: {
       id: true,
       publicId: true,
+      referenceCode: true,
       title: true,
       description: true,
       remarks: true,
