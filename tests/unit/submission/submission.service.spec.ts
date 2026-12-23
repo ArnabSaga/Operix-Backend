@@ -57,6 +57,9 @@ function createSubmission(
     updatedAt: fixedDate,
     lastEditedBy: null,
     attachments: [],
+    reviewStatus: 'PENDING_REVIEW' as const,
+    reviewedAt: null,
+    reviewedBy: null,
     ...overrides,
   };
   Object.defineProperties(submission, {

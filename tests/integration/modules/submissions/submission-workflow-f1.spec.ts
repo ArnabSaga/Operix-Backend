@@ -42,6 +42,9 @@ interface SubmissionBody {
   editRevision: number;
   submissionText: string;
   submittedBy: { id: string; name: string } | null;
+  reviewStatus: 'PENDING_REVIEW' | 'APPROVED' | 'REVISION_REQUESTED';
+  reviewedAt: string | null;
+  reviewedBy: { id: string; name: string } | null;
 }
 
 interface RevisionBody {
@@ -407,6 +410,15 @@ describe('TASK-WORKFLOW-F1 submission editing, revisions and review security', (
       .expect(200);
     expect(reviewedTask.body).toMatchObject({ status: 'REVISION_REQUIRED' });
 
+    const reviewedSubmission = await requireClients()
+      .memberAuthor.get(`/api/v1/submissions/${submission.id}`)
+      .expect(200);
+    const reviewedBody = reviewedSubmission.body as SubmissionBody;
+    expect(reviewedBody.reviewStatus).toBe('REVISION_REQUESTED');
+    expect(reviewedBody.reviewedBy?.id).toBe(requireAccounts().adminA.publicId);
+    expect(typeof reviewedBody.reviewedBy?.name).toBe('string');
+    expect(typeof reviewedBody.reviewedAt).toBe('string');
+
     const queueAfter = await requireClients()
       .adminA.get('/api/v1/reviews/pending')
       .expect(200);
@@ -458,6 +470,9 @@ describe('TASK-WORKFLOW-F1 submission editing, revisions and review security', (
     const second = resubmitted.body as SubmissionBody;
     expect(second.version).toBe(2);
     expect(second.editRevision).toBe(0);
+    expect(second.reviewStatus).toBe('PENDING_REVIEW');
+    expect(second.reviewedAt).toBeNull();
+    expect(second.reviewedBy).toBeNull();
     expect(second.id).not.toBe(first.id);
 
     // Reviewer cannot rewrite the new version.
@@ -524,6 +539,15 @@ describe('TASK-WORKFLOW-F1 submission editing, revisions and review security', (
       .expect(200);
     const data = (list.body as { data: SubmissionBody[] }).data;
     expect(data.map((item) => item.version).sort()).toEqual([1, 2]);
+    expect(
+      data.map((item) => ({
+        version: item.version,
+        reviewStatus: item.reviewStatus,
+      })),
+    ).toEqual([
+      { version: 2, reviewStatus: 'APPROVED' },
+      { version: 1, reviewStatus: 'REVISION_REQUESTED' },
+    ]);
 
     const firstRevisions = await requireClients()
       .adminA.get(`/api/v1/submissions/${first.id}/revisions`)

@@ -8,6 +8,7 @@ import { Pool } from 'pg';
 import { PrismaClient } from '../../../../generated/prisma/client';
 import {
   TaskCompletionMode,
+  TaskReviewAction,
   TaskScope,
   TaskStatus,
   UserRole,
@@ -15,6 +16,7 @@ import {
 } from '../../../../generated/prisma/enums';
 import type { ApplicationConfiguration } from '../../../../src/config/configuration';
 import type { PrismaService } from '../../../../src/database/prisma.service';
+import { ReviewService } from '../../../../src/modules/submission/review.service';
 import { SubmissionService } from '../../../../src/modules/submission/submission.service';
 import { TaskAttachmentService } from '../../../../src/modules/task/task-attachment.service';
 import type { OperixViewer } from '../../../../src/shared/auth/viewer.interface';
@@ -22,19 +24,27 @@ import type { FileStorageAdapter } from '../../../../src/shared/file-storage/fil
 import { FileStorageService } from '../../../../src/shared/file-storage/file-storage.service';
 import { assertDisposableTestDatabase } from '../../../support/database/disposable-database-preflight';
 import { getTestDatabaseUrl } from '../../../support/database/test-database-url';
-import { buildPdfFixture } from '../../../support/fixtures/document-file.fixtures';
+import {
+  buildPdfFixture,
+  buildXlsxFixture,
+  buildZipFixture,
+} from '../../../support/fixtures/document-file.fixtures';
 
 const jestApi: typeof jest = import.meta.jest as unknown as typeof jest;
 
 const tag = randomUUID().slice(0, 12);
 const email = (label: string) => `upload-f1-${label}-${tag}@operix.test`;
 
-function multerFile(name: string, buffer: Buffer): Express.Multer.File {
+function multerFile(
+  name: string,
+  buffer: Buffer,
+  mimetype = 'application/pdf',
+): Express.Multer.File {
   return {
     fieldname: 'files',
     originalname: name,
     encoding: '7bit',
-    mimetype: 'application/pdf',
+    mimetype,
     size: buffer.length,
     buffer,
     stream: Readable.from(buffer),
@@ -42,6 +52,20 @@ function multerFile(name: string, buffer: Buffer): Express.Multer.File {
     filename: '',
     path: '',
   };
+}
+
+async function buildPptxUploadFixture(slideText: string): Promise<Buffer> {
+  const contentTypes =
+    '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
+    '</Types>';
+  return buildZipFixture({
+    '[Content_Types].xml': contentTypes,
+    'ppt/presentation.xml':
+      '<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>',
+    'ppt/slides/slide1.xml': `<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:r><a:t>${slideText}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+  });
 }
 
 async function readStream(stream: Readable): Promise<Buffer> {
@@ -78,6 +102,8 @@ describe('uploads append without replacing persisted attachments', () => {
   let taskPublicId = '';
   let submissionTaskId = '';
   let submissionTaskPublicId = '';
+  let multiVersionTaskId = '';
+  let multiVersionTaskPublicId = '';
   const submissionIds: string[] = [];
 
   const adapter: FileStorageAdapter = {
@@ -181,6 +207,29 @@ describe('uploads append without replacing persisted attachments', () => {
     submissionTaskId = submissionTask.id;
     submissionTaskPublicId = submissionTask.publicId;
 
+    const multiVersionTask = await prisma.task.create({
+      data: {
+        referenceCode: `UPL-F1-MULTI-${tag}`,
+        title: 'Submission multi-version file fixture',
+        scope: TaskScope.TEAM,
+        teamId,
+        createdById: adminId,
+        reviewerUserId: adminId,
+        status: TaskStatus.IN_PROGRESS,
+        completionMode: TaskCompletionMode.REVIEW_REQUIRED,
+        dueAt: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+        assignments: {
+          create: {
+            responsibleUserId: memberId,
+            assignedById: adminId,
+          },
+        },
+      },
+      select: { id: true, publicId: true },
+    });
+    multiVersionTaskId = multiVersionTask.id;
+    multiVersionTaskPublicId = multiVersionTask.publicId;
+
     const config = new ConfigService({
       fileStorage: { enabled: true },
     }) as unknown as ConfigService<ApplicationConfiguration, true>;
@@ -206,19 +255,29 @@ describe('uploads append without replacing persisted attachments', () => {
         where: { actorId: { in: userIds } },
       });
       await prisma.taskAttachment.deleteMany({
-        where: { taskId: { in: [taskId, submissionTaskId] } },
+        where: {
+          taskId: { in: [taskId, submissionTaskId, multiVersionTaskId] },
+        },
       });
       await prisma.submissionAttachment.deleteMany({
-        where: { submission: { taskId: { in: [taskId, submissionTaskId] } } },
+        where: {
+          submission: {
+            taskId: { in: [taskId, submissionTaskId, multiVersionTaskId] },
+          },
+        },
       });
       await prisma.taskSubmission.deleteMany({
-        where: { taskId: { in: [taskId, submissionTaskId] } },
+        where: {
+          taskId: { in: [taskId, submissionTaskId, multiVersionTaskId] },
+        },
       });
       await prisma.fileAsset.deleteMany({
         where: { uploadedById: { in: userIds } },
       });
       await prisma.task.deleteMany({
-        where: { id: { in: [taskId, submissionTaskId] } },
+        where: {
+          id: { in: [taskId, submissionTaskId, multiVersionTaskId] },
+        },
       });
       await prisma.teamMember.deleteMany({ where: { teamId } });
       await prisma.team.deleteMany({ where: { id: teamId } });
@@ -513,6 +572,146 @@ describe('uploads append without replacing persisted attachments', () => {
     );
     expect(after).toHaveLength(before.length);
     expect(destroyedKeys.slice(destroyedBefore)).toEqual([]);
+  });
+
+  it('keeps PPTX and XLSX files distinct across multiple Submission versions with review status', async () => {
+    const pptxMime =
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    const xlsxMime =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const pptxV1 = await buildPptxUploadFixture(
+      `Launch plan version one ${tag}`,
+    );
+    const pptxV2 = await buildPptxUploadFixture(
+      `Launch plan version two changed ${tag}`,
+    );
+    const xlsxV1 = buildXlsxFixture([
+      {
+        name: 'Allocation',
+        rows: [
+          ['Product', 'Quantity'],
+          ['Aspra-40', 100],
+        ],
+      },
+    ]);
+    const xlsxV2 = buildXlsxFixture([
+      {
+        name: 'Allocation',
+        rows: [
+          ['Product', 'Quantity'],
+          ['Aspra-40', 250],
+        ],
+      },
+    ]);
+
+    const versionOne = await submissions!.createSubmission(
+      memberViewer(),
+      multiVersionTaskPublicId,
+      { submissionText: 'Version one submission' },
+      [
+        multerFile('Launch Plan.pptx', pptxV1, pptxMime),
+        multerFile('Allocation.xlsx', xlsxV1, xlsxMime),
+      ],
+    );
+    expect(versionOne.version).toBe(1);
+    expect(versionOne.reviewStatus).toBe('PENDING_REVIEW');
+    expect(
+      versionOne.attachments?.map((item) => item.file.originalName),
+    ).toEqual(['Launch Plan.pptx', 'Allocation.xlsx']);
+
+    const reviewService = new ReviewService(prisma as unknown as PrismaService);
+    await reviewService.createReview(adminViewer(), versionOne.id, {
+      action: TaskReviewAction.REQUEST_REVISION,
+      feedback: 'Update the launch plan and allocation.',
+    });
+
+    const versionTwo = await submissions!.createSubmission(
+      memberViewer(),
+      multiVersionTaskPublicId,
+      { submissionText: 'Version two submission' },
+      [
+        multerFile('Launch Plan.pptx', pptxV2, pptxMime),
+        multerFile('Allocation.xlsx', xlsxV2, xlsxMime),
+      ],
+    );
+    expect(versionTwo.version).toBe(2);
+    expect(versionTwo.reviewStatus).toBe('PENDING_REVIEW');
+
+    const listed = await submissions!.listTaskSubmissions(
+      adminViewer(),
+      multiVersionTaskPublicId,
+      { page: 1, limit: 20 },
+    );
+    expect(listed.meta.total).toBe(2);
+    expect(
+      listed.data.map((item) => ({
+        version: item.version,
+        reviewStatus: item.reviewStatus,
+        files: item.attachments?.map((attachment) => ({
+          name: attachment.file.originalName,
+          mimeType: attachment.file.mimeType,
+        })),
+      })),
+    ).toEqual([
+      {
+        version: 2,
+        reviewStatus: 'PENDING_REVIEW',
+        files: [
+          { name: 'Launch Plan.pptx', mimeType: pptxMime },
+          { name: 'Allocation.xlsx', mimeType: xlsxMime },
+        ],
+      },
+      {
+        version: 1,
+        reviewStatus: 'REVISION_REQUESTED',
+        files: [
+          { name: 'Launch Plan.pptx', mimeType: pptxMime },
+          { name: 'Allocation.xlsx', mimeType: xlsxMime },
+        ],
+      },
+    ]);
+    for (const item of listed.data) {
+      for (const attachment of item.attachments ?? []) {
+        expect(typeof attachment.file.id).toBe('string');
+      }
+    }
+
+    const versionOneFiles = listed.data[1]!.attachments!;
+    const versionTwoFiles = listed.data[0]!.attachments!;
+    expect(versionOneFiles[0]!.file.id).not.toBe(versionTwoFiles[0]!.file.id);
+    expect(versionOneFiles[1]!.file.id).not.toBe(versionTwoFiles[1]!.file.id);
+
+    const assets = await prisma!.fileAsset.findMany({
+      where: {
+        publicId: {
+          in: [...versionOneFiles, ...versionTwoFiles].map(
+            (attachment) => attachment.file.id,
+          ),
+        },
+      },
+      select: { publicId: true, storageKey: true },
+    });
+    const assetByPublicId = new Map(
+      assets.map((asset) => [asset.publicId, asset]),
+    );
+    const readAsset = async (fileId: string) => {
+      const asset = assetByPublicId.get(fileId);
+      expect(asset).toBeDefined();
+      const download = await adapter.download(asset!.storageKey);
+      return readStream(download.stream);
+    };
+    expect((await readAsset(versionOneFiles[0]!.file.id)).equals(pptxV1)).toBe(
+      true,
+    );
+    expect((await readAsset(versionTwoFiles[0]!.file.id)).equals(pptxV2)).toBe(
+      true,
+    );
+    expect((await readAsset(versionOneFiles[1]!.file.id)).equals(xlsxV1)).toBe(
+      true,
+    );
+    expect((await readAsset(versionTwoFiles[1]!.file.id)).equals(xlsxV2)).toBe(
+      true,
+    );
   });
 
   it('keeps existing submission attachments intact when the storage provider fails', async () => {

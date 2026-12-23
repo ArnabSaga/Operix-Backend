@@ -1,3 +1,4 @@
+import { TaskReviewAction } from '../../../generated/prisma/enums.js';
 import { mapSubmissionAttachmentResponse } from '../file/file.mapper.js';
 import type { SafeSubmissionResponse } from './submission.interface.js';
 import type { UserRole } from '../../../generated/prisma/enums.js';
@@ -35,11 +36,17 @@ export interface SubmissionResponseSource {
       createdAt: Date;
     };
   }[];
+  reviews?: {
+    action: TaskReviewAction;
+    reviewedAt: Date;
+    reviewer: { publicId: string; name: string };
+  }[];
 }
 
 export function mapSubmissionResponse(
   submission: SubmissionResponseSource,
 ): SafeSubmissionResponse {
+  const latestReview = submission.reviews?.[0] ?? null;
   return {
     id: submission.publicId,
     taskId: submission.task?.publicId ?? '',
@@ -68,5 +75,17 @@ export function mapSubmissionResponse(
     attachments: submission.attachments
       ? submission.attachments.map(mapSubmissionAttachmentResponse)
       : [],
+    reviewStatus: latestReview
+      ? latestReview.action === TaskReviewAction.APPROVE
+        ? 'APPROVED'
+        : 'REVISION_REQUESTED'
+      : 'PENDING_REVIEW',
+    reviewedAt: latestReview?.reviewedAt ?? null,
+    reviewedBy: latestReview
+      ? {
+          id: latestReview.reviewer.publicId,
+          name: latestReview.reviewer.name,
+        }
+      : null,
   };
 }

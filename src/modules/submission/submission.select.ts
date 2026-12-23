@@ -42,4 +42,13 @@ export const submissionSelect = {
     },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   },
+  reviews: {
+    orderBy: [{ reviewedAt: 'desc' }, { id: 'desc' }],
+    take: 1,
+    select: {
+      action: true,
+      reviewedAt: true,
+      reviewer: { select: { publicId: true, name: true } },
+    },
+  },
 } satisfies Prisma.TaskSubmissionSelect;
