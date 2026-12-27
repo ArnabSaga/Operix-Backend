@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -25,6 +26,7 @@ import { AssignTaskDto } from './dto/assign-task.dto.js';
 import { CancelTaskDto } from './dto/cancel-task.dto.js';
 import { CreateTaskDto } from './dto/create-task.dto.js';
 import { CompleteTaskDto } from './dto/complete-task.dto.js';
+import { DraftTaskDto } from './dto/draft-task.dto.js';
 import { ListTaskQueryDto } from './dto/list-task-query.dto.js';
 import { TaskService } from './task.service.js';
 import { TaskDistributionService } from './task-distribution.service.js';
@@ -110,6 +112,40 @@ export class TaskController {
     @Body() dto: CancelTaskDto,
   ) {
     return this.taskService.cancelTask(viewer, taskId, dto);
+  }
+
+  @Post(':taskId/draft')
+  @HttpCode(HttpStatus.OK)
+  @RequireRoles(UserRole.SUPER_ADMIN)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  moveTaskToDraft(
+    @CurrentViewer() viewer: OperixViewer,
+    @Param('taskId', PublicIdPipe) taskId: string,
+    @Body() dto: DraftTaskDto,
+  ) {
+    return this.taskService.moveTaskToDraft(viewer, taskId, dto);
+  }
+
+  @Post(':taskId/publish')
+  @HttpCode(HttpStatus.OK)
+  @RequireRoles(UserRole.SUPER_ADMIN)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  publishDraftTask(
+    @CurrentViewer() viewer: OperixViewer,
+    @Param('taskId', PublicIdPipe) taskId: string,
+  ) {
+    return this.taskService.publishDraftTask(viewer, taskId);
+  }
+
+  @Delete(':taskId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequireRoles(UserRole.SUPER_ADMIN)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  async permanentlyDeleteDraftTask(
+    @CurrentViewer() viewer: OperixViewer,
+    @Param('taskId', PublicIdPipe) taskId: string,
+  ): Promise<void> {
+    await this.taskService.permanentlyDeleteDraftTask(viewer, taskId);
   }
 
   @Post(':taskId/assignments')

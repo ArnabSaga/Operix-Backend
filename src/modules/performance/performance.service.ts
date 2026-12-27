@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import {
   TaskReviewAction,
+  TaskStatus,
   UserRole,
   UserStatus,
 } from '../../../generated/prisma/enums.js';
@@ -212,6 +213,7 @@ export class PerformanceService {
         this.prisma.task.findMany({
           where: {
             teamId: team.id,
+            status: { not: TaskStatus.DRAFT },
           },
           select: performanceTaskSelect,
         }),
@@ -253,6 +255,7 @@ export class PerformanceService {
         this.prisma.task.findMany({
           where: {
             teamId: team.id,
+            status: { not: TaskStatus.DRAFT },
           },
           select: performanceTaskSelect,
         }),

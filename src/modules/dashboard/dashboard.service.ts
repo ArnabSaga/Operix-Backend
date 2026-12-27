@@ -203,6 +203,7 @@ export class DashboardService {
     });
 
     const terminalStatuses = new Set<TaskStatus>([
+      TaskStatus.DRAFT,
       TaskStatus.COMPLETED,
       TaskStatus.CANCELLED,
     ]);
@@ -1071,6 +1072,7 @@ export class DashboardService {
       }),
       this.prisma.task.findMany({
         where: {
+          status: { not: TaskStatus.DRAFT },
           teamId: {
             in: teamIds,
           },
@@ -1087,6 +1089,7 @@ export class DashboardService {
             lt: monthWindow.endExclusive,
           },
           task: {
+            status: { not: TaskStatus.DRAFT },
             teamId: {
               in: teamIds,
             },
@@ -1434,7 +1437,7 @@ export class DashboardService {
 
   private buildTaskScopeWhere(viewer: OperixViewer): Prisma.TaskWhereInput {
     if (viewer.role === UserRole.SUPER_ADMIN) {
-      return {};
+      return { status: { not: TaskStatus.DRAFT } };
     }
 
     if (viewer.role === UserRole.ADMIN) {
@@ -1446,6 +1449,7 @@ export class DashboardService {
 
   private buildAdminTaskWhere(teamIds: string[]): Prisma.TaskWhereInput {
     return {
+      status: { not: TaskStatus.DRAFT },
       teamId: {
         in: teamIds,
       },
@@ -1454,6 +1458,7 @@ export class DashboardService {
 
   private buildMemberTaskWhere(memberId: string): Prisma.TaskWhereInput {
     return {
+      status: { not: TaskStatus.DRAFT },
       assignments: {
         some: {
           responsibleUserId: memberId,

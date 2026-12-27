@@ -639,7 +639,7 @@ frontend integration notes and residual limitations.
   notifications use `TEAM_AT_RISK`/`TEAM_RISK`; Member overdue notifications use
   `TASK_OVERDUE`/`TASK`. Notification `dedupeKey` (unique, nullable) makes
   scheduler and concurrent reconciliation idempotent. `GET
-  /api/v1/dashboard/at-risk-teams` is `ADMIN`-only, computes live canonical risk,
+/api/v1/dashboard/at-risk-teams` is `ADMIN`-only, computes live canonical risk,
   lazily syncs viewer Teams' episodes/notifications and returns episode ids/counts
   for the login alert. Risk changes are reconciled on Task complete/cancel/update/
   assignment/claim/release, review approval, Team admin/member/transfer changes,
@@ -680,3 +680,24 @@ frontend integration notes and residual limitations.
   breakdown, direct-completion toast, review submission confirmation, member/admin
   notification inboxes, mobile 390px no-overflow and theme toggle. Live
   Vercel/Neon/Cloudinary/SMTP/staging HTTPS/Connect remain unverified.
+
+## Task Management Lifecycle (F1)
+
+- `TaskStatus.DRAFT` is an explicit, Super-Admin-managed recovery state. It is
+  not active work: non-Super-Admin Task scopes, open-claim reads, overdue
+  calculations and operational aggregates exclude it.
+- A creator Super Admin may edit their own eligible `IN_PROGRESS` Task; existing
+  Admin/Super Admin editing authority and locks remain intact. Meaningful edits
+  notify the current Responsible User once.
+- A creator Super Admin may move an unstarted eligible Task to Draft. Active
+  assignments are closed with `unassignedAt` (never deleted), pending reminders
+  cancel, and history is retained. Super Admins may edit, publish or assign a
+  Draft; other roles cannot read it.
+- Only the original Super Admin creator may permanently delete an eligible
+  Draft. Protected dependencies return `409`; attachments must be removed
+  first. Successful deletion creates an immutable `TaskDeletionAudit` snapshot,
+  preserves Activity and detaches Task-targeted Notification links.
+- Migration `20261228090000_task_management_lifecycle_f1` adds the enum value and
+  `task_deletion_audit`. It is additive; existing Tasks are not backfilled.
+  PostgreSQL enum values are forward-only. Verified locally on disposable
+  PostgreSQL; production migration/deployment was not performed.

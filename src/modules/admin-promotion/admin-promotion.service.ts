@@ -485,7 +485,11 @@ export class AdminPromotionService {
           unassignedAt: null,
           task: {
             status: {
-              notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED],
+              notIn: [
+                TaskStatus.DRAFT,
+                TaskStatus.COMPLETED,
+                TaskStatus.CANCELLED,
+              ],
             },
           },
         },

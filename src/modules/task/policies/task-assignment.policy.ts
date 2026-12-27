@@ -22,6 +22,9 @@ export const assignableTaskSelect = {
   remarks: true,
   priority: true,
   dueAt: true,
+  reminder: {
+    select: { status: true, scheduledAt: true, sentAt: true },
+  },
   status: true,
   scope: true,
   ...taskMutationAuthoritySelect,
@@ -80,6 +83,7 @@ export async function resolveAssignableTask(
   }
 
   if (
+    task.status !== TaskStatus.DRAFT &&
     task.status !== TaskStatus.PENDING &&
     task.status !== TaskStatus.ASSIGNED
   ) {

@@ -5,6 +5,7 @@ import type { DashboardOperationalSnapshot } from '../../../src/modules/dashboar
 
 function snapshot(): DashboardOperationalSnapshot {
   const statusCounts = {
+    DRAFT: 0,
     PENDING: 1,
     ASSIGNED: 0,
     IN_PROGRESS: 0,

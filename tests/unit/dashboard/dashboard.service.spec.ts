@@ -271,6 +271,7 @@ describe('DashboardService', () => {
     });
     expect(prisma.task.findMany).toHaveBeenCalledWith({
       where: {
+        status: { not: 'DRAFT' },
         teamId: {
           in: ['team-a', 'team-c'],
         },
@@ -324,6 +325,7 @@ describe('DashboardService', () => {
     });
     expect(prisma.task.findMany).toHaveBeenCalledWith({
       where: {
+        status: { not: 'DRAFT' },
         assignments: {
           some: {
             responsibleUserId: 'member-a',
@@ -353,6 +355,7 @@ describe('DashboardService', () => {
       taskAssignment: {
         findMany: jestApi.fn().mockResolvedValue([
           {
+            status: { not: 'DRAFT' },
             responsibleUserId: 'member-low',
             task: task({ id: 'low-1', status: TaskStatus.IN_PROGRESS }),
           },
@@ -454,6 +457,7 @@ describe('DashboardService', () => {
     });
     expect(prisma.task.findMany).toHaveBeenCalledWith({
       where: {
+        status: { not: 'DRAFT' },
         teamId: {
           in: ['team-a', 'team-c'],
         },
@@ -676,6 +680,7 @@ describe('DashboardService', () => {
       where: {
         AND: [
           {
+            status: { not: 'DRAFT' },
             assignments: {
               some: {
                 responsibleUserId: 'member-a',
@@ -771,6 +776,7 @@ describe('DashboardService', () => {
         where: {
           AND: [
             {
+              status: { not: 'DRAFT' },
               teamId: {
                 in: ['team-a', 'team-c'],
               },

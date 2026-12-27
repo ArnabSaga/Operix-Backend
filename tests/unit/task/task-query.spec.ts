@@ -37,10 +37,17 @@ function createViewer(role: UserRole): OperixViewer {
   };
 }
 
+const nonDraft = { status: { not: TaskStatus.DRAFT } };
+
 const narrowMemberScope = {
-  assignments: {
-    some: { responsibleUserId: 'member-a', unassignedAt: null },
-  },
+  AND: [
+    nonDraft,
+    {
+      assignments: {
+        some: { responsibleUserId: 'member-a', unassignedAt: null },
+      },
+    },
+  ],
 };
 
 describe('buildTaskReadScopeWhere', () => {
@@ -70,7 +77,10 @@ describe('buildTaskReadScopeWhere', () => {
     expect(
       buildTaskReadScopeWhere(createViewer(UserRole.MEMBER), 'ORGANIZATION'),
     ).toEqual({
-      OR: [narrowMemberScope, { scope: TaskScope.GLOBAL, teamId: null }],
+      OR: [
+        narrowMemberScope,
+        { scope: TaskScope.GLOBAL, teamId: null, ...nonDraft },
+      ],
     });
   });
 
@@ -87,7 +97,10 @@ describe('buildTaskReadScopeWhere', () => {
     const viewer = createViewer(UserRole.MEMBER);
     expect(viewer.scope).toEqual({ type: 'MEMBER', teamId: null });
     expect(buildTaskReadScopeWhere(viewer, 'ORGANIZATION')).toEqual({
-      OR: [narrowMemberScope, { scope: TaskScope.GLOBAL, teamId: null }],
+      OR: [
+        narrowMemberScope,
+        { scope: TaskScope.GLOBAL, teamId: null, ...nonDraft },
+      ],
     });
   });
 });
@@ -97,7 +110,7 @@ describe('buildTaskDiscoveryScopeWhere', () => {
     expect(buildTaskDiscoveryScopeWhere(createViewer(UserRole.MEMBER))).toEqual(
       {
         OR: [
-          { scope: TaskScope.GLOBAL, teamId: null },
+          { scope: TaskScope.GLOBAL, teamId: null, ...nonDraft },
           {
             scope: TaskScope.TEAM,
             team: { members: { some: { memberId: 'member-a' } } },
@@ -111,6 +124,7 @@ describe('buildTaskDiscoveryScopeWhere', () => {
     expect(buildTaskDiscoveryScopeWhere(createViewer(UserRole.ADMIN))).toEqual({
       scope: TaskScope.GLOBAL,
       teamId: null,
+      ...nonDraft,
     });
   });
 
@@ -128,7 +142,7 @@ describe('buildTaskDiscoveryScopeWhere', () => {
 
     expect(buildTaskDiscoveryScopeWhere(staleViewer)).toEqual({
       OR: [
-        { scope: TaskScope.GLOBAL, teamId: null },
+        { scope: TaskScope.GLOBAL, teamId: null, ...nonDraft },
         {
           scope: TaskScope.TEAM,
           team: { members: { some: { memberId: 'member-a' } } },
@@ -149,7 +163,7 @@ describe('buildTaskDiscoveryScopeWhere', () => {
   it('never widens attachment reads to the discovery pool', () => {
     expect(buildTaskArtifactScopeWhere(createViewer(UserRole.MEMBER))).toEqual({
       OR: [
-        { scope: TaskScope.GLOBAL },
+        { scope: TaskScope.GLOBAL, ...nonDraft },
         { scope: TaskScope.TEAM, AND: [narrowMemberScope] },
         { scope: TaskScope.INDIVIDUAL, AND: [narrowMemberScope] },
       ],
@@ -182,7 +196,10 @@ describe('buildTaskListWhere visibility plumbing', () => {
     expect(where).toEqual({
       AND: [
         {
-          OR: [narrowMemberScope, { scope: TaskScope.GLOBAL, teamId: null }],
+          OR: [
+            narrowMemberScope,
+            { scope: TaskScope.GLOBAL, teamId: null, ...nonDraft },
+          ],
         },
         { scope: TaskScope.GLOBAL },
       ],
@@ -244,7 +261,7 @@ describe('buildTaskListWhere visibility plumbing', () => {
       AND: [
         {
           OR: [
-            { scope: TaskScope.GLOBAL, teamId: null },
+            { scope: TaskScope.GLOBAL, teamId: null, ...nonDraft },
             {
               scope: TaskScope.TEAM,
               team: { members: { some: { memberId: 'member-a' } } },
@@ -281,7 +298,10 @@ describe('buildTaskListWhere visibility plumbing', () => {
     );
 
     expect(where).toEqual({
-      AND: [{ scope: TaskScope.GLOBAL, teamId: null }, TASK_CLAIM_POOL_WHERE],
+      AND: [
+        { scope: TaskScope.GLOBAL, teamId: null, ...nonDraft },
+        TASK_CLAIM_POOL_WHERE,
+      ],
     });
   });
 
@@ -313,7 +333,13 @@ describe('buildTaskListWhere visibility plumbing', () => {
         narrowMemberScope,
         {
           dueAt: { gte: fixedDate },
-          status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+          status: {
+            notIn: [
+              TaskStatus.DRAFT,
+              TaskStatus.COMPLETED,
+              TaskStatus.CANCELLED,
+            ],
+          },
         },
       ],
     });

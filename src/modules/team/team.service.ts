@@ -160,7 +160,11 @@ export class TeamService {
     }
 
     const now = new Date();
-    const terminalStatuses = [TaskStatus.COMPLETED, TaskStatus.CANCELLED];
+    const terminalStatuses = [
+      TaskStatus.DRAFT,
+      TaskStatus.COMPLETED,
+      TaskStatus.CANCELLED,
+    ];
 
     const [
       pageTeams,

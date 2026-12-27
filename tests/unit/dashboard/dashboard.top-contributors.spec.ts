@@ -766,7 +766,10 @@ describe('DashboardService.getTopContributors', () => {
     expect(prisma.task.findMany).toHaveBeenCalledWith({
       where: {
         AND: [
-          { teamId: { in: ['team-a', 'team-c'] } },
+          {
+            status: { not: 'DRAFT' },
+            teamId: { in: ['team-a', 'team-c'] },
+          },
           {
             status: TaskStatus.COMPLETED,
             completedAt: {
@@ -802,7 +805,12 @@ describe('DashboardService.getTopContributors', () => {
         },
         submission: {
           submittedById: { in: ['member-internal-1'] },
-          task: { is: { teamId: { in: ['team-a', 'team-c'] } } },
+          task: {
+            is: {
+              status: { not: 'DRAFT' },
+              teamId: { in: ['team-a', 'team-c'] },
+            },
+          },
         },
       },
       select: {

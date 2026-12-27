@@ -11,15 +11,17 @@ import type {
 
 const TASK_STATUSES = Object.values(TaskStatus);
 const TASK_PRIORITIES = Object.values(TaskPriority);
-const TERMINAL_STATUSES = new Set<TaskStatus>([
+const INACTIVE_STATUSES = new Set<TaskStatus>([
+  TaskStatus.DRAFT,
   TaskStatus.COMPLETED,
   TaskStatus.CANCELLED,
 ]);
 
 export function calculatePerformanceMetrics(
-  tasks: PerformanceTaskMetricSource[],
+  allTasks: PerformanceTaskMetricSource[],
   revisions: RevisionMetricSource[],
 ): PerformanceMetrics {
+  const tasks = allTasks.filter((task) => task.status !== TaskStatus.DRAFT);
   const totalTasks = tasks.length;
   const completedTasks = tasks.filter(
     (task) => task.status === TaskStatus.COMPLETED,
@@ -97,9 +99,10 @@ export function calculatePerformanceMetrics(
 }
 
 export function calculateWorkloadMetrics(
-  tasks: PerformanceTaskMetricSource[],
+  allTasks: PerformanceTaskMetricSource[],
   now: Date,
 ): WorkloadMetrics {
+  const tasks = allTasks.filter((task) => task.status !== TaskStatus.DRAFT);
   const statusCounts = createEmptyStatusCounts();
   const activePriorityCounts = createEmptyPriorityCounts();
   let activeTasks = 0;
@@ -108,7 +111,7 @@ export function calculateWorkloadMetrics(
   for (const task of tasks) {
     statusCounts[task.status] += 1;
 
-    if (!TERMINAL_STATUSES.has(task.status)) {
+    if (!INACTIVE_STATUSES.has(task.status)) {
       activeTasks += 1;
       activePriorityCounts[task.priority] += 1;
     }

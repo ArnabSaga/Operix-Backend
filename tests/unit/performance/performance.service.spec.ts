@@ -404,6 +404,7 @@ describe('PerformanceService', () => {
     );
     expect(prisma.task.findMany).toHaveBeenCalledWith({
       where: {
+        status: { not: TaskStatus.DRAFT },
         teamId: 'team-a-db',
       },
       select: expect.anything() as object,

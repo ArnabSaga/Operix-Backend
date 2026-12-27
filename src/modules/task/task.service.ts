@@ -35,6 +35,7 @@ import {
 import type { AssignTaskDto } from './dto/assign-task.dto.js';
 import type { CancelTaskDto } from './dto/cancel-task.dto.js';
 import type { CompleteTaskDto } from './dto/complete-task.dto.js';
+import type { DraftTaskDto } from './dto/draft-task.dto.js';
 import {
   TASK_ASSIGNMENT_STRATEGY,
   type CreateTaskDto,
@@ -498,6 +499,11 @@ export class TaskService {
             reminder: {
               select: { status: true, scheduledAt: true },
             },
+            assignments: {
+              where: { unassignedAt: null },
+              take: 1,
+              select: { responsibleUserId: true },
+            },
           },
         });
 
@@ -571,6 +577,27 @@ export class TaskService {
           entityId: task.id,
           metadata: { changedFields },
         });
+
+        const meaningfulFields = changedFields.filter((field) =>
+          ['title', 'description', 'priority', 'dueAt'].includes(field),
+        );
+        const responsibleId = task.assignments?.[0]?.responsibleUserId;
+        if (
+          meaningfulFields.length > 0 &&
+          responsibleId &&
+          responsibleId !== viewer.userId
+        ) {
+          await createNotification(tx, {
+            receiverId: responsibleId,
+            actorId: viewer.userId,
+            type: TASK_NOTIFICATION.TASK_UPDATED,
+            title: 'Task updated',
+            body: `Task details changed: ${meaningfulFields.join(', ')}.`,
+            targetType: 'TASK',
+            targetId: task.id,
+            dedupeKey: `task-updated:${task.id}:${result.updatedAt.toISOString()}:${responsibleId}`,
+          });
+        }
 
         return result;
       },
@@ -729,6 +756,380 @@ export class TaskService {
     return mapTaskResponse(updatedTask, cancelledAt);
   }
 
+  async moveTaskToDraft(
+    viewer: OperixViewer,
+    taskId: string,
+    dto: DraftTaskDto,
+  ): Promise<SafeTaskResponse> {
+    const note = normalizeOptionalText(dto.note);
+    const updated = await runSerializableTransaction(
+      this.prisma,
+      async (tx) => {
+        const task = await tx.task.findFirst({
+          where: { AND: [{ publicId: taskId }, buildTaskScopeWhere(viewer)] },
+          select: {
+            id: true,
+            title: true,
+            createdById: true,
+            status: true,
+            startedAt: true,
+            recurrenceId: true,
+            batchId: true,
+            distribution: { select: { id: true } },
+            assignments: {
+              where: { unassignedAt: null },
+              take: 1,
+              select: { responsibleUserId: true },
+            },
+            _count: {
+              select: {
+                submissions: true,
+                kpiObjectives: true,
+              },
+            },
+          },
+        });
+        if (!task) throw this.taskNotFound();
+        if (
+          viewer.role !== UserRole.SUPER_ADMIN ||
+          task.createdById !== viewer.userId
+        ) {
+          throw this.forbidden();
+        }
+        const eligible =
+          (task.status === TaskStatus.PENDING ||
+            task.status === TaskStatus.ASSIGNED) &&
+          task.startedAt === null &&
+          task._count.submissions === 0 &&
+          task.recurrenceId === null &&
+          task.batchId === null &&
+          task._count.kpiObjectives === 0 &&
+          task.distribution === null;
+        if (!eligible) {
+          throw new AppException(
+            HttpStatus.CONFLICT,
+            TASK_ERROR_CODE.TASK_NOT_DRAFTABLE,
+            'Only an unstarted, non-recurring Task with no submissions, KPI links or distribution can be moved to Draft.',
+          );
+        }
+        const now = new Date();
+        await tx.taskAssignment.updateMany({
+          where: { taskId: task.id, unassignedAt: null },
+          data: { unassignedAt: now },
+        });
+        await tx.taskReminder.updateMany({
+          where: { taskId: task.id, status: TaskReminderStatus.PENDING },
+          data: { status: TaskReminderStatus.CANCELLED },
+        });
+        const saved = await tx.task.update({
+          where: { id: task.id },
+          data: { status: TaskStatus.DRAFT, allowSelfClaim: false },
+          select: taskSelect,
+        });
+        await tx.taskStatusHistory.create({
+          data: {
+            taskId: task.id,
+            fromStatus: task.status,
+            toStatus: TaskStatus.DRAFT,
+            changedById: viewer.userId,
+            notes: note
+              ? `Task moved to draft: ${note}`
+              : 'Task moved to draft.',
+          },
+        });
+        await writeActivity(tx, {
+          actorId: viewer.userId,
+          action: TASK_ACTIVITY.TASK_MOVED_TO_DRAFT,
+          entityType: 'TASK',
+          entityId: task.id,
+          ...(note ? { metadata: { note } } : {}),
+        });
+        const responsibleId = task.assignments[0]?.responsibleUserId;
+        if (responsibleId && responsibleId !== viewer.userId) {
+          await createNotification(tx, {
+            receiverId: responsibleId,
+            actorId: viewer.userId,
+            type: TASK_NOTIFICATION.TASK_MOVED_TO_DRAFT,
+            title: 'Task withdrawn to draft',
+            body: `"${task.title}" was withdrawn from your active work.`,
+          });
+        }
+        return saved;
+      },
+    );
+    await this.reconcileTeamRiskBestEffort(taskId);
+    return mapTaskResponse(updated, new Date());
+  }
+
+  async publishDraftTask(
+    viewer: OperixViewer,
+    taskId: string,
+  ): Promise<SafeTaskResponse> {
+    const updated = await runSerializableTransaction(
+      this.prisma,
+      async (tx) => {
+        const task = await tx.task.findFirst({
+          where: { AND: [{ publicId: taskId }, buildTaskScopeWhere(viewer)] },
+          select: {
+            id: true,
+            status: true,
+            dueAt: true,
+            reminder: {
+              select: { status: true, scheduledAt: true, sentAt: true },
+            },
+            assignments: {
+              where: { unassignedAt: null },
+              take: 1,
+              select: { id: true },
+            },
+          },
+        });
+        if (!task) throw this.taskNotFound();
+        if (viewer.role !== UserRole.SUPER_ADMIN) throw this.forbidden();
+        if (task.status !== TaskStatus.DRAFT || task.assignments.length > 0) {
+          throw new AppException(
+            HttpStatus.CONFLICT,
+            TASK_ERROR_CODE.TASK_NOT_PUBLISHABLE,
+            'Only an unassigned Draft Task can be published.',
+          );
+        }
+        await this.restorePendingReminder(tx, task);
+        const saved = await tx.task.update({
+          where: { id: task.id },
+          data: { status: TaskStatus.PENDING, allowSelfClaim: false },
+          select: taskSelect,
+        });
+        await tx.taskStatusHistory.create({
+          data: {
+            taskId: task.id,
+            fromStatus: TaskStatus.DRAFT,
+            toStatus: TaskStatus.PENDING,
+            changedById: viewer.userId,
+            notes: 'Draft published.',
+          },
+        });
+        await writeActivity(tx, {
+          actorId: viewer.userId,
+          action: TASK_ACTIVITY.TASK_PUBLISHED,
+          entityType: 'TASK',
+          entityId: task.id,
+        });
+        return saved;
+      },
+    );
+    await this.reconcileTeamRiskBestEffort(taskId);
+    return mapTaskResponse(updated, new Date());
+  }
+
+  async permanentlyDeleteDraftTask(
+    viewer: OperixViewer,
+    taskId: string,
+  ): Promise<void> {
+    await runSerializableTransaction(this.prisma, async (tx) => {
+      const task = await tx.task.findFirst({
+        where: { AND: [{ publicId: taskId }, buildTaskScopeWhere(viewer)] },
+        select: {
+          id: true,
+          publicId: true,
+          referenceCode: true,
+          title: true,
+          description: true,
+          remarks: true,
+          priority: true,
+          status: true,
+          scope: true,
+          completionMode: true,
+          dueAt: true,
+          startedAt: true,
+          completedAt: true,
+          cancelledAt: true,
+          createdAt: true,
+          updatedAt: true,
+          teamId: true,
+          categoryId: true,
+          createdById: true,
+          reviewerUserId: true,
+          recurrenceId: true,
+          batchId: true,
+          createdBy: { select: { name: true } },
+          assignments: {
+            orderBy: [{ assignedAt: 'asc' }, { id: 'asc' }],
+            select: {
+              assignedAt: true,
+              unassignedAt: true,
+              note: true,
+              responsibleUser: { select: { publicId: true, name: true } },
+              assignedBy: { select: { publicId: true, name: true } },
+            },
+          },
+          statusHistory: {
+            orderBy: [{ changedAt: 'asc' }, { id: 'asc' }],
+            select: {
+              fromStatus: true,
+              toStatus: true,
+              notes: true,
+              changedAt: true,
+              changedBy: { select: { publicId: true, name: true } },
+            },
+          },
+          reminder: {
+            select: { status: true, scheduledAt: true, sentAt: true },
+          },
+          distribution: {
+            select: { status: true, scheduledAt: true, sentAt: true },
+          },
+          _count: {
+            select: {
+              submissions: true,
+              attachments: true,
+              kpiObjectives: true,
+            },
+          },
+        },
+      });
+
+      if (!task) {
+        const tombstone = await tx.taskDeletionAudit.findUnique({
+          where: { taskPublicId: taskId },
+          select: { createdById: true, deletedById: true },
+        });
+        if (
+          tombstone?.createdById === viewer.userId &&
+          tombstone.deletedById === viewer.userId
+        ) {
+          return;
+        }
+        throw this.taskNotFound();
+      }
+      if (
+        viewer.role !== UserRole.SUPER_ADMIN ||
+        task.createdById !== viewer.userId
+      ) {
+        throw this.forbidden();
+      }
+      if (task.status !== TaskStatus.DRAFT) {
+        throw new AppException(
+          HttpStatus.CONFLICT,
+          TASK_ERROR_CODE.TASK_NOT_DELETABLE,
+          'Only a Draft Task can be permanently deleted.',
+        );
+      }
+      if (
+        task._count.attachments > 0 ||
+        task._count.submissions > 0 ||
+        task._count.kpiObjectives > 0 ||
+        task.recurrenceId !== null ||
+        task.batchId !== null ||
+        task.distribution !== null ||
+        task.reminder?.status === TaskReminderStatus.SENT
+      ) {
+        const attachmentBlocked =
+          task._count.attachments > 0 &&
+          task._count.submissions === 0 &&
+          task._count.kpiObjectives === 0 &&
+          task.recurrenceId === null &&
+          task.batchId === null &&
+          task.distribution === null &&
+          task.reminder?.status !== TaskReminderStatus.SENT;
+        throw new AppException(
+          HttpStatus.CONFLICT,
+          attachmentBlocked
+            ? TASK_ERROR_CODE.TASK_DELETION_BLOCKED_BY_ATTACHMENTS
+            : TASK_ERROR_CODE.TASK_NOT_DELETABLE,
+          attachmentBlocked
+            ? 'Remove all Task attachments through the attachment workflow before permanently deleting the Draft.'
+            : 'This Draft has protected history or dependencies and cannot be permanently deleted.',
+        );
+      }
+      const activeAssignments = task.assignments.filter(
+        (assignment) => assignment.unassignedAt === null,
+      );
+      if (activeAssignments.length > 0) {
+        throw new AppException(
+          HttpStatus.CONFLICT,
+          TASK_ERROR_CODE.TASK_NOT_DELETABLE,
+          'Withdraw the active assignment before deleting the Draft.',
+        );
+      }
+
+      const actor = await tx.user.findUnique({
+        where: { id: viewer.userId },
+        select: { name: true },
+      });
+      const snapshot = JSON.parse(
+        JSON.stringify({
+          task: {
+            publicId: task.publicId,
+            referenceCode: task.referenceCode,
+            title: task.title,
+            description: task.description,
+            remarks: task.remarks,
+            priority: task.priority,
+            status: task.status,
+            scope: task.scope,
+            completionMode: task.completionMode,
+            dueAt: task.dueAt,
+            startedAt: task.startedAt,
+            completedAt: task.completedAt,
+            cancelledAt: task.cancelledAt,
+            createdAt: task.createdAt,
+            updatedAt: task.updatedAt,
+            teamId: task.teamId,
+            categoryId: task.categoryId,
+            reviewerUserId: task.reviewerUserId,
+          },
+          assignments: task.assignments,
+          statusHistory: task.statusHistory,
+          reminder: task.reminder,
+          distribution: task.distribution,
+        }),
+      ) as Prisma.InputJsonValue;
+      await tx.taskDeletionAudit.create({
+        data: {
+          taskPublicId: task.publicId,
+          referenceCode: task.referenceCode,
+          title: task.title,
+          createdById: task.createdById,
+          createdByName: task.createdBy?.name ?? null,
+          deletedById: viewer.userId,
+          deletedByName: actor?.name ?? null,
+          snapshot,
+        },
+      });
+      await writeActivity(tx, {
+        actorId: viewer.userId,
+        action: TASK_ACTIVITY.TASK_DELETED,
+        entityType: 'TASK',
+        entityId: task.id,
+        metadata: { referenceCode: task.referenceCode, title: task.title },
+      });
+      await tx.notification.updateMany({
+        where: {
+          OR: [
+            { targetType: 'TASK', targetId: task.id },
+            { targetType: 'TASK', targetPublicId: task.publicId },
+          ],
+        },
+        data: { targetType: null, targetId: null, targetPublicId: null },
+      });
+      const deleted = await tx.task.deleteMany({
+        where: {
+          id: task.id,
+          createdById: viewer.userId,
+          status: TaskStatus.DRAFT,
+        },
+      });
+      if (deleted.count !== 1) {
+        throw new AppException(
+          HttpStatus.CONFLICT,
+          TASK_ERROR_CODE.TASK_NOT_DELETABLE,
+          'Task state changed while deleting. Refresh and try again.',
+        );
+      }
+    });
+    await this.reconcileTeamRiskBestEffort(taskId);
+  }
+
   async getTaskHistory(
     viewer: OperixViewer,
     taskId: string,
@@ -812,11 +1213,14 @@ export class TaskService {
               note: normalizeOptionalText(dto.note),
             },
           });
-          if (task.status === TaskStatus.PENDING) {
+          if (
+            task.status === TaskStatus.DRAFT ||
+            task.status === TaskStatus.PENDING
+          ) {
             await tx.taskStatusHistory.create({
               data: {
                 taskId: task.id,
-                fromStatus: TaskStatus.PENDING,
+                fromStatus: task.status,
                 toStatus: TaskStatus.ASSIGNED,
                 changedById: viewer.userId,
                 notes: 'Task assigned.',
@@ -831,6 +1235,7 @@ export class TaskService {
             entityType: 'TASK',
             entityId: task.id,
           });
+          await this.restorePendingReminder(tx, task);
           const mail = await this.createAssignmentSideEffects(
             tx,
             task,
@@ -1640,7 +2045,15 @@ export class TaskService {
   ): void {
     if (!hasTaskMutationAuthority(viewer, task)) throw this.forbidden();
 
+    const superAdminDraft =
+      viewer.role === UserRole.SUPER_ADMIN && task.status === TaskStatus.DRAFT;
+    const creatorInProgress =
+      viewer.role === UserRole.SUPER_ADMIN &&
+      task.createdById === viewer.userId &&
+      task.status === TaskStatus.IN_PROGRESS;
     const lifecycleEditable =
+      superAdminDraft ||
+      creatorInProgress ||
       task.status === TaskStatus.PENDING ||
       (task.status === TaskStatus.ASSIGNED && task.startedAt === null);
     if (
@@ -1669,7 +2082,10 @@ export class TaskService {
     },
     dueAt: Date | null,
   ): Promise<void> {
-    if (task.reminder?.status === TaskReminderStatus.PENDING) {
+    if (
+      task.reminder?.status === TaskReminderStatus.PENDING ||
+      task.reminder?.status === TaskReminderStatus.CANCELLED
+    ) {
       if (!dueAt) {
         await tx.taskReminder.update({
           where: { taskId: task.id },
@@ -1680,7 +2096,12 @@ export class TaskService {
           task.dueAt.getTime() - task.reminder.scheduledAt.getTime();
         await tx.taskReminder.update({
           where: { taskId: task.id },
-          data: { scheduledAt: new Date(dueAt.getTime() - leadMs) },
+          data: {
+            scheduledAt: new Date(dueAt.getTime() - leadMs),
+            ...(task.reminder.status === TaskReminderStatus.CANCELLED
+              ? { status: TaskReminderStatus.CANCELLED, sentAt: null }
+              : {}),
+          },
         });
       }
     }
@@ -1696,6 +2117,31 @@ export class TaskService {
       await tx.taskDistribution.update({
         where: { taskId: task.id },
         data: { scheduledAt: new Date(dueAt.getTime() - leadMs) },
+      });
+    }
+  }
+
+  private async restorePendingReminder(
+    tx: PrismaTransactionClient,
+    task: {
+      id: string;
+      dueAt: Date | null;
+      reminder: {
+        status: TaskReminderStatus;
+        scheduledAt: Date;
+        sentAt: Date | null;
+      } | null;
+    },
+  ): Promise<void> {
+    if (
+      task.reminder?.status === TaskReminderStatus.CANCELLED &&
+      task.reminder.sentAt === null &&
+      task.dueAt !== null &&
+      task.dueAt.getTime() > Date.now()
+    ) {
+      await tx.taskReminder.update({
+        where: { taskId: task.id },
+        data: { status: TaskReminderStatus.PENDING },
       });
     }
   }

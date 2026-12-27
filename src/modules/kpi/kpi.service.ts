@@ -175,7 +175,9 @@ export class KpiService {
                   objective.teamId === null || task.teamId === objective.teamId,
               );
             const eligible = scopedTasks.filter(
-              (task) => task.status !== TaskStatus.CANCELLED,
+              (task) =>
+                task.status !== TaskStatus.CANCELLED &&
+                task.status !== TaskStatus.DRAFT,
             );
             const completed = eligible.filter(
               (task) => task.status === TaskStatus.COMPLETED,
@@ -582,6 +584,7 @@ export class KpiService {
     const tasks = await tx.task.findMany({
       where: {
         publicId: { in: ids },
+        status: { not: TaskStatus.DRAFT },
         ...(teamId === null ? {} : { teamId }),
       },
       select: { id: true },

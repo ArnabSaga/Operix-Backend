@@ -112,6 +112,7 @@ export function isTaskAttachmentLifecycleEditable(
   task: TaskAttachmentEditabilitySource,
 ): boolean {
   return (
+    task.status === TaskStatus.DRAFT ||
     task.status === TaskStatus.PENDING ||
     (task.status === TaskStatus.ASSIGNED && task.startedAt === null) ||
     task.status === TaskStatus.IN_PROGRESS

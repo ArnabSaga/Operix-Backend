@@ -237,7 +237,11 @@ describe('Task-backed KPI workspace', () => {
     ).rejects.toThrow('not available');
     expect(tx.task.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { publicId: { in: ['t'] }, teamId: 'a-private' },
+        where: {
+          publicId: { in: ['t'] },
+          status: { not: 'DRAFT' },
+          teamId: 'a-private',
+        },
       }),
     );
     expect(tx.kpiObjective.create).not.toHaveBeenCalled();

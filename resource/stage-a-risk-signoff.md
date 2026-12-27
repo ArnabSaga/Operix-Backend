@@ -594,7 +594,7 @@ Product owner approval: ____________________ Date: ____________
    and current target definitions; there is no separate achievements table.
    Editing a target changes the current definition, while Activity and sent
    notifications preserve what was previously recorded. No `Consistent
-   Contributor` category was added because no approved threshold exists; the
+Contributor` category was added because no approved threshold exists; the
    existing Top Contributors leaderboard remains the contribution-volume view.
 6. **On-time rate truthfully stays unavailable without deadlines.** A configured
    `ON_TIME_COMPLETION_RATE` target returns `actual: null` with
@@ -608,3 +608,10 @@ Product owner approval: ____________________ Date: ____________
    not performed or verified.
 8. **Insights are rule-based.** KPI insights/recommendations are deterministic
    comparisons of visible measurements and do not call Gemini/AI providers.
+9. **Draft lifecycle migration is forward-only in PostgreSQL.** Adding
+   `TaskStatus.DRAFT` cannot be safely reversed by dropping the enum value.
+   Application rollback after Drafts exist must retain Draft-aware reads or
+   publish eligible Drafts first. Permanent deletion retains an immutable
+   `TaskDeletionAudit` snapshot and Activity; original cascading status-history
+   rows are not separately retained after hard deletion. Production migration,
+   deployment and live provider verification were not performed.

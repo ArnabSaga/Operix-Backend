@@ -1471,17 +1471,22 @@ describe('TaskAttachmentService artifact reads', () => {
         AND: [
           {
             OR: [
-              { scope: TaskScope.GLOBAL },
+              { scope: TaskScope.GLOBAL, status: { not: 'DRAFT' } },
               {
                 scope: TaskScope.TEAM,
                 AND: [
                   {
-                    assignments: {
-                      some: {
-                        responsibleUserId: 'member-db',
-                        unassignedAt: null,
+                    AND: [
+                      { status: { not: 'DRAFT' } },
+                      {
+                        assignments: {
+                          some: {
+                            responsibleUserId: 'member-db',
+                            unassignedAt: null,
+                          },
+                        },
                       },
-                    },
+                    ],
                   },
                 ],
               },
@@ -1489,12 +1494,17 @@ describe('TaskAttachmentService artifact reads', () => {
                 scope: TaskScope.INDIVIDUAL,
                 AND: [
                   {
-                    assignments: {
-                      some: {
-                        responsibleUserId: 'member-db',
-                        unassignedAt: null,
+                    AND: [
+                      { status: { not: 'DRAFT' } },
+                      {
+                        assignments: {
+                          some: {
+                            responsibleUserId: 'member-db',
+                            unassignedAt: null,
+                          },
+                        },
                       },
-                    },
+                    ],
                   },
                 ],
               },

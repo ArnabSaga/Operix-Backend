@@ -18,6 +18,7 @@ import type {
 import { DASHBOARD_DUE_SOON_WINDOW_DAYS } from './dashboard.constant.js';
 
 const ACTIVE_EXCLUDED_STATUSES = new Set<TaskStatus>([
+  TaskStatus.DRAFT,
   TaskStatus.COMPLETED,
   TaskStatus.CANCELLED,
 ]);
@@ -34,9 +35,10 @@ export function createEmptyReportStatusCounts(): ReportStatusCounts {
 }
 
 export function calculateTaskKpis(
-  tasks: DashboardTaskMetricSource[],
+  allTasks: DashboardTaskMetricSource[],
   now: Date,
 ) {
+  const tasks = allTasks.filter((task) => task.status !== TaskStatus.DRAFT);
   const performance = calculatePerformanceMetrics(tasks, []);
   const workload = calculateWorkloadMetrics(tasks, now);
 

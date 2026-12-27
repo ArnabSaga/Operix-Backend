@@ -143,7 +143,7 @@ function buildTaskFilterConditions(
         lt: now,
       },
       status: {
-        notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED],
+        notIn: [TaskStatus.DRAFT, TaskStatus.COMPLETED, TaskStatus.CANCELLED],
       },
     });
   }
@@ -161,7 +161,7 @@ function buildTaskFilterConditions(
         },
         {
           status: {
-            in: [TaskStatus.COMPLETED, TaskStatus.CANCELLED],
+            in: [TaskStatus.DRAFT, TaskStatus.COMPLETED, TaskStatus.CANCELLED],
           },
         },
       ],
@@ -177,7 +177,7 @@ function buildTaskFilterConditions(
         gte: now,
       },
       status: {
-        notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED],
+        notIn: [TaskStatus.DRAFT, TaskStatus.COMPLETED, TaskStatus.CANCELLED],
       },
     });
   }

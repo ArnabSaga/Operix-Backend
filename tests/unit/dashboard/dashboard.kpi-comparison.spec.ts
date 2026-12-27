@@ -115,7 +115,9 @@ describe('DashboardService.getKpiComparison', () => {
     // Population is "existed at the baseline", never "all tasks".
     expect(prisma.task.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { AND: [{}, { createdAt: { lt: baseline } }] },
+        where: {
+          AND: [{ status: { not: 'DRAFT' } }, { createdAt: { lt: baseline } }],
+        },
       }),
     );
     // History is bounded to the same baseline instant.
@@ -146,7 +148,10 @@ describe('DashboardService.getKpiComparison', () => {
       expect.objectContaining({
         where: {
           AND: [
-            { teamId: { in: ['team-a', 'team-b'] } },
+            {
+              status: { not: 'DRAFT' },
+              teamId: { in: ['team-a', 'team-b'] },
+            },
             { createdAt: { lt: baseline } },
           ],
         },

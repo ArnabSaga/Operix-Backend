@@ -287,7 +287,9 @@ export class TaskRecurrenceService {
     const tasks = await tx.task.findMany({
       where: {
         recurrenceId,
-        status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+        status: {
+          notIn: [TaskStatus.DRAFT, TaskStatus.COMPLETED, TaskStatus.CANCELLED],
+        },
         dueAt: { not: null },
       },
       select: {

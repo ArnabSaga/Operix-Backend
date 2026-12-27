@@ -44,6 +44,7 @@ export function isTaskOverdue(
   return (
     task.dueAt !== null &&
     task.dueAt < now &&
+    task.status !== TaskStatus.DRAFT &&
     task.status !== TaskStatus.COMPLETED &&
     task.status !== TaskStatus.CANCELLED
   );

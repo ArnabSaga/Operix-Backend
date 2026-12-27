@@ -189,23 +189,33 @@ describe('task scope policy', () => {
   it('scopes Admin and Member task queries correctly', () => {
     expect(buildTaskScopeWhere(createViewer(UserRole.SUPER_ADMIN))).toEqual({});
     expect(buildTaskScopeWhere(createViewer(UserRole.ADMIN))).toEqual({
-      OR: [
-        { teamId: { in: ['team-a'] } },
+      AND: [
+        { status: { not: TaskStatus.DRAFT } },
         {
-          assignments: {
-            some: { responsibleUserId: 'admin-a', unassignedAt: null },
-          },
+          OR: [
+            { teamId: { in: ['team-a'] } },
+            {
+              assignments: {
+                some: { responsibleUserId: 'admin-a', unassignedAt: null },
+              },
+            },
+            { reviewerUserId: 'admin-a', teamId: null },
+          ],
         },
-        { reviewerUserId: 'admin-a', teamId: null },
       ],
     });
     expect(buildTaskScopeWhere(createViewer(UserRole.MEMBER))).toEqual({
-      assignments: {
-        some: {
-          responsibleUserId: 'member-a',
-          unassignedAt: null,
+      AND: [
+        { status: { not: TaskStatus.DRAFT } },
+        {
+          assignments: {
+            some: {
+              responsibleUserId: 'member-a',
+              unassignedAt: null,
+            },
+          },
         },
-      },
+      ],
     });
   });
 });
@@ -1001,14 +1011,22 @@ describe('TaskService', () => {
         AND: [
           { publicId: 'task-a' },
           {
-            OR: [
-              { teamId: { in: ['team-a'] } },
+            AND: [
+              { status: { not: TaskStatus.DRAFT } },
               {
-                assignments: {
-                  some: { responsibleUserId: 'admin-a', unassignedAt: null },
-                },
+                OR: [
+                  { teamId: { in: ['team-a'] } },
+                  {
+                    assignments: {
+                      some: {
+                        responsibleUserId: 'admin-a',
+                        unassignedAt: null,
+                      },
+                    },
+                  },
+                  { reviewerUserId: 'admin-a', teamId: null },
+                ],
               },
-              { reviewerUserId: 'admin-a', teamId: null },
             ],
           },
         ],
@@ -1357,12 +1375,17 @@ describe('task query helpers', () => {
     expect(where).toEqual({
       AND: [
         {
-          assignments: {
-            some: {
-              responsibleUserId: 'member-a',
-              unassignedAt: null,
+          AND: [
+            { status: { not: TaskStatus.DRAFT } },
+            {
+              assignments: {
+                some: {
+                  responsibleUserId: 'member-a',
+                  unassignedAt: null,
+                },
+              },
             },
-          },
+          ],
         },
         {
           status: TaskStatus.IN_PROGRESS,
@@ -1375,7 +1398,11 @@ describe('task query helpers', () => {
             lt: fixedDate,
           },
           status: {
-            notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED],
+            notIn: [
+              TaskStatus.DRAFT,
+              TaskStatus.COMPLETED,
+              TaskStatus.CANCELLED,
+            ],
           },
         },
         {
@@ -1414,14 +1441,22 @@ describe('task query helpers', () => {
     ).toEqual({
       AND: [
         {
-          OR: [
-            { teamId: { in: ['team-a'] } },
+          AND: [
+            { status: { not: TaskStatus.DRAFT } },
             {
-              assignments: {
-                some: { responsibleUserId: 'admin-a', unassignedAt: null },
-              },
+              OR: [
+                { teamId: { in: ['team-a'] } },
+                {
+                  assignments: {
+                    some: {
+                      responsibleUserId: 'admin-a',
+                      unassignedAt: null,
+                    },
+                  },
+                },
+                { reviewerUserId: 'admin-a', teamId: null },
+              ],
             },
-            { reviewerUserId: 'admin-a', teamId: null },
           ],
         },
         { scope: TaskScope.TEAM },
@@ -1438,12 +1473,17 @@ describe('task query helpers', () => {
     ).toEqual({
       AND: [
         {
-          assignments: {
-            some: {
-              responsibleUserId: 'member-a',
-              unassignedAt: null,
+          AND: [
+            { status: { not: TaskStatus.DRAFT } },
+            {
+              assignments: {
+                some: {
+                  responsibleUserId: 'member-a',
+                  unassignedAt: null,
+                },
+              },
             },
-          },
+          ],
         },
         {
           assignments: {
@@ -1470,14 +1510,22 @@ describe('task query helpers', () => {
     expect(where).toEqual({
       AND: [
         {
-          OR: [
-            { teamId: { in: ['team-a'] } },
+          AND: [
+            { status: { not: TaskStatus.DRAFT } },
             {
-              assignments: {
-                some: { responsibleUserId: 'admin-a', unassignedAt: null },
-              },
+              OR: [
+                { teamId: { in: ['team-a'] } },
+                {
+                  assignments: {
+                    some: {
+                      responsibleUserId: 'admin-a',
+                      unassignedAt: null,
+                    },
+                  },
+                },
+                { reviewerUserId: 'admin-a', teamId: null },
+              ],
             },
-            { reviewerUserId: 'admin-a', teamId: null },
           ],
         },
         {
@@ -1500,7 +1548,11 @@ describe('task query helpers', () => {
             },
             {
               status: {
-                in: [TaskStatus.COMPLETED, TaskStatus.CANCELLED],
+                in: [
+                  TaskStatus.DRAFT,
+                  TaskStatus.COMPLETED,
+                  TaskStatus.CANCELLED,
+                ],
               },
             },
           ],
@@ -2644,6 +2696,7 @@ describe('Task read visibility plumbing', () => {
   const organizationGlobalBranch = {
     scope: TaskScope.GLOBAL,
     teamId: null,
+    status: { not: TaskStatus.DRAFT },
   };
 
   interface CapturedWhere {
@@ -2681,9 +2734,14 @@ describe('Task read visibility plumbing', () => {
     };
     expect(findManyArgs.AND).toEqual([
       {
-        assignments: {
-          some: { responsibleUserId: 'member-a', unassignedAt: null },
-        },
+        AND: [
+          { status: { not: TaskStatus.DRAFT } },
+          {
+            assignments: {
+              some: { responsibleUserId: 'member-a', unassignedAt: null },
+            },
+          },
+        ],
       },
       { scope: TaskScope.GLOBAL },
     ]);
@@ -2708,9 +2766,17 @@ describe('Task read visibility plumbing', () => {
         {
           OR: [
             {
-              assignments: {
-                some: { responsibleUserId: 'member-a', unassignedAt: null },
-              },
+              AND: [
+                { status: { not: TaskStatus.DRAFT } },
+                {
+                  assignments: {
+                    some: {
+                      responsibleUserId: 'member-a',
+                      unassignedAt: null,
+                    },
+                  },
+                },
+              ],
             },
             organizationGlobalBranch,
           ],
@@ -2864,9 +2930,14 @@ describe('Task read visibility plumbing', () => {
       {
         OR: [
           {
-            assignments: {
-              some: { responsibleUserId: 'member-a', unassignedAt: null },
-            },
+            AND: [
+              { status: { not: TaskStatus.DRAFT } },
+              {
+                assignments: {
+                  some: { responsibleUserId: 'member-a', unassignedAt: null },
+                },
+              },
+            ],
           },
           organizationGlobalBranch,
         ],

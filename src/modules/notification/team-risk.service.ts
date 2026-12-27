@@ -17,7 +17,11 @@ import { AppException } from '../../shared/errors/app.exception.js';
 import { createNotification } from '../../shared/notification/notification-write.js';
 import { RISK_ACTIVITY, RISK_NOTIFICATION } from './notification.constant.js';
 
-const TERMINAL_STATUSES = [TaskStatus.COMPLETED, TaskStatus.CANCELLED];
+const TERMINAL_STATUSES = [
+  TaskStatus.DRAFT,
+  TaskStatus.COMPLETED,
+  TaskStatus.CANCELLED,
+];
 
 export interface AdminRiskTeam {
   id: string;

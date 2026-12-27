@@ -242,6 +242,26 @@ model TaskReminder {
   @@map("task_reminder")
 }
 
+/// Immutable tombstone for creator-authorized permanent Draft deletion.
+/// Deliberately has no foreign key to Task: it must survive the deletion.
+model TaskDeletionAudit {
+  id              String   @id @default(cuid())
+  publicId        String   @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  taskPublicId    String   @unique @map("task_public_id") @db.Uuid
+  referenceCode   String   @map("reference_code")
+  title           String
+  createdById     String   @map("created_by_id")
+  createdByName   String?  @map("created_by_name")
+  deletedById     String   @map("deleted_by_id")
+  deletedByName   String?  @map("deleted_by_name")
+  snapshot        Json
+  deletedAt       DateTime @default(now()) @map("deleted_at")
+
+  @@index([createdById, deletedAt])
+  @@index([deletedById, deletedAt])
+  @@map("task_deletion_audit")
+}
+
 model TaskStatusHistory {
   id          String      @id @default(cuid())
   taskId      String

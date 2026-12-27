@@ -96,6 +96,7 @@ export class ActivityService {
             teamId: {
               in: teamIds,
             },
+            status: { not: 'DRAFT' },
           },
           select: {
             id: true,
@@ -190,6 +191,7 @@ export class ActivityService {
     const [taskRows, inventoryAssignmentRows] = await Promise.all([
       this.prisma.task.findMany({
         where: {
+          status: { not: 'DRAFT' },
           assignments: {
             some: {
               responsibleUserId: viewer.userId,

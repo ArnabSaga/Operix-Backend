@@ -749,12 +749,17 @@ describe('TaskRecurrenceService recurrence read scoping', () => {
     expect(tasksSelect.where).toEqual({
       AND: [
         {
-          assignments: {
-            some: {
-              responsibleUserId: 'member-a1-db',
-              unassignedAt: null,
+          AND: [
+            { status: { not: 'DRAFT' } },
+            {
+              assignments: {
+                some: {
+                  responsibleUserId: 'member-a1-db',
+                  unassignedAt: null,
+                },
+              },
             },
-          },
+          ],
         },
       ],
     });
@@ -773,17 +778,22 @@ describe('TaskRecurrenceService recurrence read scoping', () => {
     expect(tasksSelect.where).toEqual({
       AND: [
         {
-          OR: [
-            { teamId: { in: ['team-a-db'] } },
+          AND: [
+            { status: { not: 'DRAFT' } },
             {
-              assignments: {
-                some: {
-                  responsibleUserId: 'admin-a-db',
-                  unassignedAt: null,
+              OR: [
+                { teamId: { in: ['team-a-db'] } },
+                {
+                  assignments: {
+                    some: {
+                      responsibleUserId: 'admin-a-db',
+                      unassignedAt: null,
+                    },
+                  },
                 },
-              },
+                { reviewerUserId: 'admin-a-db', teamId: null },
+              ],
             },
-            { reviewerUserId: 'admin-a-db', teamId: null },
           ],
         },
       ],

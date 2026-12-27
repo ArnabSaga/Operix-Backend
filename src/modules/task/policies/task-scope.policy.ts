@@ -23,38 +23,51 @@ export function buildTaskScopeWhere(
     return {};
   }
 
+  // Drafts are private recovery work. Only Super Admins may read them.
+  const nonDraft = { status: { not: TaskStatus.DRAFT } };
+
   if (viewer.role === UserRole.ADMIN) {
     return {
-      OR: [
+      AND: [
+        nonDraft,
         {
-          teamId: {
-            in: viewer.scope.type === 'ADMIN' ? viewer.scope.teamIds : [],
-          },
-        },
-        {
-          assignments: {
-            some: {
-              responsibleUserId: viewer.userId,
-              unassignedAt: null,
+          OR: [
+            {
+              teamId: {
+                in: viewer.scope.type === 'ADMIN' ? viewer.scope.teamIds : [],
+              },
             },
-          },
+            {
+              assignments: {
+                some: {
+                  responsibleUserId: viewer.userId,
+                  unassignedAt: null,
+                },
+              },
+            },
+            // A named reviewer keeps Task access only for a Teamless Task. A Task
+            // that belongs to a Team stays readable through the current Team scope
+            // above, so a former Team Admin cannot keep reading it (or its history
+            // and attachments) through the historical reviewer attribution.
+            { reviewerUserId: viewer.userId, teamId: null },
+          ],
         },
-        // A named reviewer keeps Task access only for a Teamless Task. A Task
-        // that belongs to a Team stays readable through the current Team scope
-        // above, so a former Team Admin cannot keep reading it (or its history
-        // and attachments) through the historical reviewer attribution.
-        { reviewerUserId: viewer.userId, teamId: null },
       ],
     };
   }
 
   return {
-    assignments: {
-      some: {
-        responsibleUserId: viewer.userId,
-        unassignedAt: null,
+    AND: [
+      nonDraft,
+      {
+        assignments: {
+          some: {
+            responsibleUserId: viewer.userId,
+            unassignedAt: null,
+          },
+        },
       },
-    },
+    ],
   };
 }
 
@@ -79,7 +92,14 @@ export function buildTaskReadScopeWhere(
   if (viewer.role === UserRole.SUPER_ADMIN) return {};
 
   return {
-    OR: [narrowWhere, { scope: TaskScope.GLOBAL, teamId: null }],
+    OR: [
+      narrowWhere,
+      {
+        scope: TaskScope.GLOBAL,
+        teamId: null,
+        status: { not: TaskStatus.DRAFT },
+      },
+    ],
   };
 }
 
@@ -110,12 +130,20 @@ export function buildTaskDiscoveryScopeWhere(
   if (viewer.role === UserRole.SUPER_ADMIN) return {};
 
   if (viewer.role === UserRole.ADMIN) {
-    return { scope: TaskScope.GLOBAL, teamId: null };
+    return {
+      scope: TaskScope.GLOBAL,
+      teamId: null,
+      status: { not: TaskStatus.DRAFT },
+    };
   }
 
   return {
     OR: [
-      { scope: TaskScope.GLOBAL, teamId: null },
+      {
+        scope: TaskScope.GLOBAL,
+        teamId: null,
+        status: { not: TaskStatus.DRAFT },
+      },
       {
         scope: TaskScope.TEAM,
         team: { members: { some: { memberId: viewer.userId } } },
@@ -145,7 +173,10 @@ export function buildTaskArtifactScopeWhere(
   if (viewer.role === UserRole.SUPER_ADMIN) return {};
   return {
     OR: [
-      { scope: TaskScope.GLOBAL },
+      {
+        scope: TaskScope.GLOBAL,
+        status: { not: TaskStatus.DRAFT },
+      },
       {
         scope: TaskScope.TEAM,
         AND: [buildTaskScopeWhere(viewer)],

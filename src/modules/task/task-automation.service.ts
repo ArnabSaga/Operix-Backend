@@ -115,6 +115,7 @@ export class TaskAutomationService {
         return { state: 'noop' as const, mail: null };
       }
       if (
+        reminder.task.status === TaskStatus.DRAFT ||
         reminder.task.status === TaskStatus.COMPLETED ||
         reminder.task.status === TaskStatus.CANCELLED
       ) {

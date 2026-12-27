@@ -54,6 +54,7 @@ function viewer(role: UserRole): OperixViewer {
 
 function snapshot(): DashboardOperationalSnapshot {
   const statusCounts = {
+    DRAFT: 0,
     PENDING: 0,
     ASSIGNED: 0,
     IN_PROGRESS: 7,
