@@ -5,7 +5,7 @@ export const submissionSelect = {
   publicId: true,
   taskId: true,
   submittedById: true,
-  task: { select: { publicId: true } },
+  task: { select: { publicId: true, title: true } },
   submittedBy: {
     select: {
       publicId: true,

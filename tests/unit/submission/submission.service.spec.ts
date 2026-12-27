@@ -47,6 +47,7 @@ function createSubmission(
   const submission = {
     id: 'submission-a',
     taskId: 'task-a',
+    taskTitle: 'Task A',
     submittedById: 'member-a',
     submittedBy: null,
     version: 1,
@@ -64,7 +65,10 @@ function createSubmission(
   };
   Object.defineProperties(submission, {
     publicId: { value: submission.id, enumerable: false },
-    task: { value: { publicId: submission.taskId }, enumerable: false },
+    task: {
+      value: { publicId: submission.taskId, title: 'Task A' },
+      enumerable: false,
+    },
   });
   return submission;
 }

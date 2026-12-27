@@ -36,6 +36,7 @@ export type SubmissionReviewStatus =
   'PENDING_REVIEW' | 'APPROVED' | 'REVISION_REQUESTED';
 
 export interface SafeSubmissionResponse extends SafeSubmissionBaseResponse {
+  taskTitle: string;
   submittedBy?: SafeSubmissionUserResponse | null;
   attachments?: SafeSubmissionAttachmentResponse[];
   lastEditedBy?: { id: string; name: string } | null;

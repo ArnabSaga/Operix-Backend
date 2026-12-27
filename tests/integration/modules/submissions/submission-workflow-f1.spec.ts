@@ -38,6 +38,7 @@ jestApi.setTimeout(180_000);
 
 interface SubmissionBody {
   id: string;
+  taskTitle: string;
   version: number;
   editRevision: number;
   submissionText: string;
@@ -160,6 +161,7 @@ describe('TASK-WORKFLOW-F1 submission editing, revisions and review security', (
     const submission = await startAndSubmit(task.id, 'initial submission');
     expect(submission.version).toBe(1);
     expect(submission.editRevision).toBe(0);
+    expect(submission.taskTitle).toBe(task.title);
     expect(submission.submittedBy).toMatchObject({
       id: requireAccounts().memberAuthor.publicId,
     });
@@ -254,6 +256,7 @@ describe('TASK-WORKFLOW-F1 submission editing, revisions and review security', (
       .adminA.get(`/api/v1/submissions/${submission.id}`)
       .expect(200);
     expect(reloaded.body).toMatchObject({
+      taskTitle: task.title,
       version: 1,
       editRevision: 2,
       submissionText: 'second edit',
@@ -346,6 +349,20 @@ describe('TASK-WORKFLOW-F1 submission editing, revisions and review security', (
     const task = await createReviewTask('review queue and authority');
     const submission = await startAndSubmit(task.id, 'ready for review');
 
+    for (const client of [
+      requireClients().adminB,
+      requireClients().memberOther,
+    ]) {
+      await client
+        .get(`/api/v1/submissions/${submission.id}`)
+        .expect(404)
+        .expect((response) => {
+          expect(response.body).toMatchObject({
+            code: SUBMISSION_ERROR_CODE.SUBMISSION_NOT_FOUND,
+          });
+        });
+    }
+
     const adminQueue = await requireClients()
       .adminA.get('/api/v1/reviews/pending')
       .expect(200);
@@ -414,6 +431,7 @@ describe('TASK-WORKFLOW-F1 submission editing, revisions and review security', (
       .memberAuthor.get(`/api/v1/submissions/${submission.id}`)
       .expect(200);
     const reviewedBody = reviewedSubmission.body as SubmissionBody;
+    expect(reviewedBody.taskTitle).toBe(task.title);
     expect(reviewedBody.reviewStatus).toBe('REVISION_REQUESTED');
     expect(reviewedBody.reviewedBy?.id).toBe(requireAccounts().adminA.publicId);
     expect(typeof reviewedBody.reviewedBy?.name).toBe('string');
@@ -469,6 +487,7 @@ describe('TASK-WORKFLOW-F1 submission editing, revisions and review security', (
       .expect(201);
     const second = resubmitted.body as SubmissionBody;
     expect(second.version).toBe(2);
+    expect(second.taskTitle).toBe(task.title);
     expect(second.editRevision).toBe(0);
     expect(second.reviewStatus).toBe('PENDING_REVIEW');
     expect(second.reviewedAt).toBeNull();
@@ -542,11 +561,16 @@ describe('TASK-WORKFLOW-F1 submission editing, revisions and review security', (
     expect(
       data.map((item) => ({
         version: item.version,
+        taskTitle: item.taskTitle,
         reviewStatus: item.reviewStatus,
       })),
     ).toEqual([
-      { version: 2, reviewStatus: 'APPROVED' },
-      { version: 1, reviewStatus: 'REVISION_REQUESTED' },
+      { version: 2, taskTitle: task.title, reviewStatus: 'APPROVED' },
+      {
+        version: 1,
+        taskTitle: task.title,
+        reviewStatus: 'REVISION_REQUESTED',
+      },
     ]);
 
     const firstRevisions = await requireClients()
@@ -591,11 +615,12 @@ describe('TASK-WORKFLOW-F1 submission editing, revisions and review security', (
   async function createReviewTask(
     label: string,
     dueAt = futureDate(),
-  ): Promise<{ id: string }> {
+  ): Promise<{ id: string; title: string }> {
+    const title = `R1 ${label} -${tag}`;
     const response = await requireClients()
       .adminA.post('/api/v1/tasks')
       .send({
-        title: `R1 ${label} -${tag}`,
+        title,
         description: 'R1 submission workflow fixture',
         priority: 'MEDIUM',
         dueAt,
@@ -605,7 +630,7 @@ describe('TASK-WORKFLOW-F1 submission editing, revisions and review security', (
         completionMode: TaskCompletionMode.REVIEW_REQUIRED,
       })
       .expect(201);
-    return response.body as { id: string };
+    return { id: (response.body as { id: string }).id, title };
   }
 
   async function startAndSubmit(

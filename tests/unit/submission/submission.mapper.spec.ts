@@ -8,7 +8,7 @@ const baseSubmission = {
   publicId: 'submission-public-a',
   taskId: 'task-a',
   submittedById: 'member-a',
-  task: { publicId: 'task-public-a' },
+  task: { publicId: 'task-public-a', title: 'Stock Transfer' },
   submittedBy: null,
   version: 1,
   editRevision: 0,
@@ -21,6 +21,17 @@ const baseSubmission = {
 };
 
 describe('mapSubmissionResponse file and review metadata', () => {
+  it('maps the authoritative Task title independently of submission content', () => {
+    const mapped = mapSubmissionResponse({
+      ...baseSubmission,
+      submissionText: 'Discussion about another task',
+      reviews: [],
+    });
+
+    expect(mapped.taskTitle).toBe('Stock Transfer');
+    expect(mapped.taskTitle).not.toBe(mapped.submissionText);
+  });
+
   it('maps a submission without review to PENDING_REVIEW', () => {
     expect(
       mapSubmissionResponse({ ...baseSubmission, reviews: [] }),

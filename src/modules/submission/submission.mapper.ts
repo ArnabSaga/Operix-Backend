@@ -8,7 +8,7 @@ export interface SubmissionResponseSource {
   publicId: string;
   taskId: string;
   submittedById: string;
-  task: { publicId: string };
+  task: { publicId: string; title: string };
   submittedBy: {
     publicId: string;
     name?: string;
@@ -50,6 +50,7 @@ export function mapSubmissionResponse(
   return {
     id: submission.publicId,
     taskId: submission.task?.publicId ?? '',
+    taskTitle: submission.task.title,
     submittedById: submission.submittedBy?.publicId ?? submission.submittedById,
     submittedBy: submission.submittedBy
       ? {
